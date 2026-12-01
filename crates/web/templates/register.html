@@ -8,7 +8,9 @@
     <form class="form" method="post" action="/register">
       <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
       <label>{{ chrome.t.auth.email }}
-        <input type="email" name="email" value="{{ email }}" autocomplete="username" maxlength="254" required>
+        {#- Not type="email": a browser checks that field itself and refuses a space a phone
+            keyboard put in, before Email::parse_typed could drop it. #}
+        <input type="text" name="email" value="{{ email }}" inputmode="email" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="username" maxlength="254" required>
       </label>
       <label>{{ chrome.t.auth.password }}
         <input type="password" name="password" autocomplete="new-password" minlength="12" maxlength="128" required>

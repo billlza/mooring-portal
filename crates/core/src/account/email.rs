@@ -73,6 +73,20 @@ impl Email {
         Ok(Self(normalised))
     }
 
+    /// Like [`Email::parse`], for an address a person typed: white space
+    /// anywhere in it is ignored, not only around it. A phone keyboard may
+    /// put a space after a word it completed, or a full-width one in
+    /// Chinese mode, and no address contains either. What the portal
+    /// stored goes through [`Email::parse`] instead, so a stored address
+    /// with white space in it reads as corrupt rather than being tidied.
+    pub fn parse_typed(input: &str) -> Result<Self, EmailError> {
+        let squeezed: String = input
+            .chars()
+            .filter(|character| !character.is_whitespace())
+            .collect();
+        Self::parse(&squeezed)
+    }
+
     /// The normalised address.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -140,6 +154,31 @@ mod tests {
         assert_eq!(email.as_str(), "li.lei+portal@qq.com");
         assert_eq!(email.local_part(), "li.lei+portal");
         assert_eq!(email, Email::parse("li.lei+portal@qq.com").unwrap());
+    }
+
+    #[test]
+    fn typed_addresses_ignore_white_space_anywhere() {
+        for typed in [
+            "lilei _12@QQ.com",
+            "lilei\u{3000}_12@qq.com",
+            "lilei\u{a0}_12@qq.com",
+            " lilei_12 @ qq . com\t\n",
+        ] {
+            assert_eq!(
+                Email::parse_typed(typed).unwrap().as_str(),
+                "lilei_12@qq.com",
+                "{typed:?}"
+            );
+        }
+        assert_eq!(Email::parse_typed(" \u{3000}\t"), Err(EmailError::Empty));
+        assert_eq!(Email::parse_typed("li lei.qq.com"), Err(EmailError::At));
+        // Only white space goes: a zero-width space is not white space.
+        assert_eq!(
+            Email::parse_typed("lilei\u{200b}_12@qq.com"),
+            Err(EmailError::NotAscii)
+        );
+        // A stored address is read back with `parse`, which still refuses it.
+        assert_eq!(Email::parse("lilei _12@qq.com"), Err(EmailError::LocalPart));
     }
 
     #[test]

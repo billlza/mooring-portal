@@ -119,7 +119,8 @@ pub(crate) enum Command {
     },
     /// Add cards to the ban of an email address already banned.
     BanCards {
-        /// The banned address, as it was registered.
+        /// The banned address, as it was registered (case and white
+        /// space do not matter).
         #[arg(long, value_name = "ADDRESS", value_parser = email_address)]
         email: Email,
         /// A card's fingerprint, as Stripe's Dashboard shows it; repeat
@@ -135,7 +136,8 @@ pub(crate) enum Command {
     /// Let a banned email address register again, and the cards banned
     /// with it pay again.
     Unban {
-        /// The address, as it was registered (case does not matter).
+        /// The address, as it was registered (case and white space do
+        /// not matter).
         #[arg(long, value_name = "ADDRESS", value_parser = email_address)]
         email: Email,
     },
@@ -249,7 +251,7 @@ fn mooring_user(text: &str) -> Result<MooringUserId, MooringUserIdError> {
 }
 
 fn email_address(text: &str) -> Result<Email, EmailError> {
-    Email::parse(text)
+    Email::parse_typed(text)
 }
 
 fn order_id(text: &str) -> Result<OrderId, OrderIdError> {

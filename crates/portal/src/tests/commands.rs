@@ -333,6 +333,19 @@ fn ban_deletes_the_account_and_unban_lets_its_address_register_again() {
 }
 
 #[test]
+fn commands_ignore_white_space_inside_an_address_as_the_forms_do() {
+    let fixture = Fixture::new();
+    let alice = fixture.account("alice@qq.com", 1).to_string();
+    fixture.run(&["ban", "--account", &alice]);
+    let unbanned = fixture.run(&["unban", "--email", "ali ce@qq.com"]);
+    assert_eq!(unbanned.code, ExitCode::SUCCESS, "{}", unbanned.err);
+    assert_eq!(
+        unbanned.out,
+        "the email address can register again\nerased the deleted rows from the database files\n"
+    );
+}
+
+#[test]
 fn a_ban_report_line_that_cannot_be_written_is_an_error() {
     let fixture = Fixture::new();
     let db = fixture.db();

@@ -143,7 +143,7 @@ pub(crate) async fn login(
         return refuse(t.auth.busy.to_owned(), StatusCode::SERVICE_UNAVAILABLE);
     };
     let attempt = PasswordAttempt::new(password);
-    let Ok(email) = Email::parse(&typed) else {
+    let Ok(email) = Email::parse_typed(&typed) else {
         ticket.verify(attempt, None).await?;
         return refuse(t.auth.login_failed.to_owned(), StatusCode::UNAUTHORIZED);
     };
@@ -211,7 +211,7 @@ pub(crate) async fn register(
             StatusCode::TOO_MANY_REQUESTS,
         );
     }
-    let Ok(email) = Email::parse(&form.email) else {
+    let Ok(email) = Email::parse_typed(&form.email) else {
         return refuse(t.auth.invalid_email, StatusCode::UNPROCESSABLE_ENTITY);
     };
     let password = match NewPassword::parse(form.password.clone(), &email) {

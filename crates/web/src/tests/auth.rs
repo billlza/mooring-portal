@@ -209,6 +209,109 @@ async fn login_works_with_any_case_of_email_and_goes_where_asked() {
 }
 
 #[tokio::test]
+async fn white_space_inside_a_typed_email_is_ignored() {
+    // A phone keyboard may put a space after a word it completed, or a
+    // full-width one in Chinese mode; no address contains either.
+    let app = TestApp::new();
+    let (mut browser, _) = app.signed_up("lilei _12@QQ.com").await;
+    let page = browser.get(&app, "/account").await;
+    assert!(page.body.contains("lilei_12@qq.com"), "{}", page.body);
+    for (index, typed) in [
+        "lilei_12@qq.com",
+        "lilei\u{3000}_12@qq.com",
+        " lilei_12 @ qq.com\u{a0}",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut browser = Browser::new([203, 0, 113, 20 + u8::try_from(index).unwrap()]);
+        let reply = browser.log_in(&app, typed).await;
+        assert_eq!(reply.status, StatusCode::SEE_OTHER, "{typed:?}");
+    }
+    let mut browser = Browser::new([203, 0, 113, 30]);
+    browser.get(&app, "/register").await;
+    let again = browser
+        .post(
+            &app,
+            "/register",
+            &[
+                ("email", "lilei_12@qq.com"),
+                ("password", PASSWORD),
+                ("confirm", PASSWORD),
+            ],
+        )
+        .await;
+    assert_eq!(
+        again.status,
+        StatusCode::CONFLICT,
+        "the same address once the space is gone"
+    );
+}
+
+#[tokio::test]
+async fn spaces_in_a_typed_email_do_not_dodge_its_lock() {
+    const SPELLINGS: [&str; 4] = [
+        "li lei@qq.com",
+        "lilei @qq.com",
+        "lilei@qq. com",
+        "lilei\u{3000}@qq.com",
+    ];
+    let app = TestApp::new();
+    app.signed_up("lilei@qq.com").await;
+    // Spread over networks, so only the per-email limit applies.
+    for attempt in 0..PASSWORD_CHECKS_PER_EMAIL.limit {
+        let typed = SPELLINGS[usize::try_from(attempt).unwrap() % SPELLINGS.len()];
+        let mut browser = Browser::new([10, 0, 0, u8::try_from(attempt).unwrap()]);
+        browser.get(&app, "/login").await;
+        let reply = browser
+            .post(
+                &app,
+                "/login",
+                &[("email", typed), ("password", "wrong password here")],
+            )
+            .await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{attempt}");
+    }
+    let mut browser = Browser::new([10, 0, 1, 1]);
+    let reply = browser.log_in(&app, "lilei@qq.com").await;
+    assert_eq!(
+        reply.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "every spelling counts against the one address"
+    );
+}
+
+#[tokio::test]
+async fn email_fields_are_text_with_an_email_keyboard() {
+    // A browser checks a type="email" field itself, and refuses a space in
+    // it before the portal could drop it, with a message that shows the
+    // space as nothing at all.
+    let app = TestApp::new();
+    let mut browser = Browser::new([203, 0, 113, 31]);
+    for path in ["/register", "/login"] {
+        let page = browser.get(&app, path).await;
+        assert_eq!(page.status, StatusCode::OK, "{path}");
+        assert!(!page.body.contains("type=\"email\""), "{path}");
+        let field = page
+            .body
+            .split("<input ")
+            .find(|tag| tag.contains("name=\"email\""))
+            .and_then(|tag| tag.split('>').next())
+            .unwrap();
+        for attribute in [
+            "type=\"text\"",
+            "inputmode=\"email\"",
+            "autocapitalize=\"none\"",
+            "autocorrect=\"off\"",
+            "spellcheck=\"false\"",
+            "autocomplete=\"username\"",
+        ] {
+            assert!(field.contains(attribute), "{path}: {field}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn failed_logins_do_not_say_whether_the_account_exists() {
     let app = TestApp::new();
     app.signed_up("lilei@qq.com").await;
