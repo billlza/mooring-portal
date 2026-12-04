@@ -30,6 +30,12 @@
     {% if prices.test_mode %}<p class="alert" role="note">{{ chrome.t.pay.test_mode }}</p>{% endif %}
     <p class="muted">{{ chrome.t.pay.plans_lead }}</p>
     <ul class="rows" role="list">
+      {% if let Some(offer) = prices.offer %}
+      <li>
+        <div>{{ offer.name }}<span class="block muted small">{{ offer.terms }}</span><span class="block muted small">{{ offer.commitment }}</span><span class="block muted small">{{ offer.who }}</span></div>
+        <span class="figure">{{ offer.price }}</span>
+      </li>
+      {% endif %}
       {% for plan in prices.plans %}
       <li>
         <div>{{ plan.name }}<span class="block muted small">{{ plan.terms }}</span></div>

@@ -9,7 +9,7 @@ use portal_core::payment::stripe::{
     CardFingerprint, CardUsed, Charge, CheckoutMode, CheckoutSession, Event, EventKind,
     PaymentStatus, Refunded, Renewal, StripeId, SubscriptionChange,
 };
-use portal_core::payment::{Catalogue, OrderId, OrderTerms};
+use portal_core::payment::{Catalogue, OrderId, OrderTerms, Sold};
 use portal_core::snapshot::MooringUserId;
 use portal_core::time::UnixTime;
 use portal_store::Recorded;
@@ -108,7 +108,10 @@ pub(super) fn checkout(n: u8, order: OrderId, plan: &str) -> CheckoutSession {
     CheckoutSession {
         id: sid(&format!("cs_{n}")),
         order: Some(order),
-        payment_link: Some(sid(&terms.payment_link_id)),
+        payment_link: match &terms.sold {
+            Sold::OnLink(link) => Some(sid(link)),
+            Sold::Introductory(_) => None,
+        },
         mode: if renews {
             CheckoutMode::Subscription
         } else {

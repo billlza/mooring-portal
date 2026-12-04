@@ -295,6 +295,7 @@ fn the_documented_rollback_leaves_version_8_as_it_was() {
         );
     }
     let conn = Connection::open(&rolled_back).unwrap();
+    conn.execute_batch(introductory::ROLLBACK_TO_9).unwrap();
     conn.execute_batch(ROLLBACK_TO_8).unwrap();
     assert_eq!(schema(&rolled_back), schema(&version_8));
     let version: i64 = conn

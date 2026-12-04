@@ -4,12 +4,32 @@
   <p class="small muted">{{ chrome.t.pay.buy_intro }}</p>
   {% if let Some(renewal) = shop.renewal %}
   <p>{{ renewal }}</p>
-  {% if let Some(url) = shop.manage_url %}
+  {% match shop.manage %}
+  {% when Manage::SignIn with (url) %}
   <p><a class="button ghost" href="{{ url }}" rel="noopener noreferrer">{{ chrome.t.pay.manage }}</a></p>
   <p class="small muted">{{ chrome.t.pay.manage_hint }}</p>
-  {% endif %}
+  {% when Manage::Opened with (held) %}
+  <p>{{ held.progress }}</p>
+  <form method="post" action="/subscription/manage">
+    <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+    <button class="button ghost" type="submit">{{ held.button }}</button>
+  </form>
+  <p class="small muted">{{ chrome.t.pay.manage_opened_hint }}</p>
+  {% when Manage::None %}
+  {% endmatch %}
   {% endif %}
   <ul class="rows" role="list">
+    {% if let Some(offer) = shop.offer %}
+    <li>
+      <div>{{ offer.name }}<span class="block muted small">{{ offer.terms }}</span><span class="block muted small">{{ offer.commitment }}</span></div>
+      <span class="figure">{{ offer.price }}</span>
+      <form class="inline" method="post" action="/subscription/orders">
+        <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+        <input type="hidden" name="plan" value="{{ offer.id }}">
+        <button class="button" type="submit">{{ chrome.t.pay.buy }}</button>
+      </form>
+    </li>
+    {% endif %}
     {% for plan in shop.plans %}
     <li>
       <div>{{ plan.name }}<span class="block muted small">{{ plan.terms }}</span></div>

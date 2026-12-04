@@ -2,7 +2,9 @@
 //!
 //! Each language is one value of [`Strings`], so a phrase missing from
 //! either language is a compile error. Chinese is the default. Phrases with
-//! a value take it through [`fill`] at a `{}` mark.
+//! a value take it through [`fill`] at a `{}` mark; phrases with several,
+//! which the two languages put in different orders, take them through
+//! [`fill_named`] at marks that name them, such as `{first}`.
 
 mod en;
 mod text;
@@ -80,6 +82,16 @@ pub(crate) fn fill(phrase: &str, value: impl std::fmt::Display) -> String {
     phrase.replacen("{}", &value.to_string(), 1)
 }
 
+/// `phrase` with every `{name}` mark replaced by the value `values` give
+/// that name.
+pub(crate) fn fill_named(phrase: &str, values: &[(&str, &dyn std::fmt::Display)]) -> String {
+    values
+        .iter()
+        .fold(phrase.to_owned(), |text, (name, value)| {
+            text.replace(&format!("{{{name}}}"), &value.to_string())
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,6 +115,56 @@ mod tests {
     fn phrases_take_their_value_once() {
         assert_eq!(fill("还剩 {} 天", 3), "还剩 3 天");
         assert_eq!(fill("{} and {}", 1), "1 and {}");
+    }
+
+    #[test]
+    fn named_marks_take_their_values_wherever_they_are() {
+        assert_eq!(
+            fill_named("{b} then {a}, {b} again", &[("a", &1), ("b", &"two")]),
+            "two then 1, two again"
+        );
+        // A mark no value names stays, so that a test finds it.
+        assert_eq!(fill_named("{a} {c}", &[("a", &1)]), "1 {c}");
+    }
+
+    /// Every named phrase, filled with the names it is documented to take,
+    /// uses each of them and is left with no mark.
+    #[test]
+    fn every_named_phrase_takes_the_names_it_is_given() {
+        for lang in [Lang::Zh, Lang::En] {
+            let p = &lang.strings().pay;
+            let offer: [(&str, &dyn std::fmt::Display); 6] = [
+                ("first", &"£8.00"),
+                ("renewal", &"£13.50"),
+                ("days", &30),
+                ("traffic", &"100 GB"),
+                ("periods", &12),
+                ("total", &"£156.50"),
+            ];
+            for (phrase, names) in [
+                (p.offer_terms, &["first", "renewal", "days", "traffic"][..]),
+                (p.offer_commitment, &["periods", "total"][..]),
+                (
+                    p.checkout_terms,
+                    &["first", "renewal", "days", "traffic", "periods", "total"][..],
+                ),
+            ] {
+                for name in names {
+                    assert!(
+                        phrase.contains(&format!("{{{name}}}")),
+                        "{lang:?}: {phrase}"
+                    );
+                }
+                let filled = fill_named(phrase, &offer);
+                assert!(!filled.contains(['{', '}']), "{lang:?}: {filled}");
+            }
+            let held: [(&str, &dyn std::fmt::Display); 2] = [("paid", &3), ("periods", &12)];
+            for phrase in [p.held, p.held_served] {
+                assert!(phrase.contains("{periods}"), "{lang:?}: {phrase}");
+                assert!(!fill_named(phrase, &held).contains(['{', '}']), "{lang:?}");
+            }
+            assert!(p.held.contains("{paid}"), "{lang:?}");
+        }
     }
 
     #[test]

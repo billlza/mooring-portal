@@ -255,6 +255,19 @@ pub(crate) const MIGRATIONS: &[&str] = &[
          made_at INTEGER NOT NULL,
          UNIQUE (feedback_id, language)
      ) STRICT;",
+    // 10: the introductory offer (docs/payments.md, section 2.10). Its
+    // orders are paid on a checkout the portal opens at Stripe for each,
+    // not on a Payment Link: their `payment_link_id` says 'introductory',
+    // and they keep what each later period costs and how many periods the
+    // subscriber is held to; every other order has neither. An order's
+    // checkout is the one the portal opened last for it: only its payment
+    // is the order's. It goes with the order.
+    "ALTER TABLE orders ADD COLUMN renewal_amount INTEGER CHECK (renewal_amount > 0);
+     ALTER TABLE orders ADD COLUMN periods INTEGER CHECK (periods > 0);
+     CREATE TABLE checkouts (
+         order_id TEXT PRIMARY KEY REFERENCES orders (id) ON DELETE CASCADE,
+         session TEXT NOT NULL UNIQUE
+     ) STRICT;",
 ];
 
 /// Applies the migrations the database lacks.

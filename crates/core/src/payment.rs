@@ -26,7 +26,7 @@ pub mod stripe;
 mod terms;
 
 pub use catalogue::{
-    Catalogue, CatalogueError, Currency, MAX_CATALOGUE_BYTES, Plan, PlanId, PlanKind,
+    Catalogue, CatalogueError, Currency, Introductory, MAX_CATALOGUE_BYTES, Plan, PlanId, PlanKind,
 };
 pub use order::{OrderId, OrderIdError};
-pub use terms::{CardVerdict, OrderTerms, ReviewReason};
+pub use terms::{CardVerdict, Commitment, OrderTerms, ReviewReason, Sold};

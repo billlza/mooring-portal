@@ -37,6 +37,12 @@ pub(crate) fn catalogue() -> Catalogue {
     Catalogue::parse(&fixture_file("payments/demo.json")).unwrap()
 }
 
+/// The demonstration's catalogue with the introductory offer in place of
+/// its renewing month.
+pub(crate) fn introductory_catalogue() -> Catalogue {
+    Catalogue::parse(&fixture_file("payments/introductory.json")).unwrap()
+}
+
 /// The demonstration's catalogue as it would be written for real
 /// payments.
 pub(crate) fn live_catalogue() -> Catalogue {
@@ -49,7 +55,7 @@ pub(crate) fn live_catalogue() -> Catalogue {
 /// What sells `catalogue` and believes deliveries signed under
 /// [`SECRET`].
 pub(crate) fn payments_on(catalogue: Catalogue) -> Payments {
-    Payments::new(catalogue, vec![SigningSecret::parse(SECRET).unwrap()]).unwrap()
+    Payments::new(catalogue, vec![SigningSecret::parse(SECRET).unwrap()], None).unwrap()
 }
 
 /// `event` as Stripe would send it for a payment made with real money.
@@ -93,7 +99,10 @@ impl TestApp {
             .iter()
             .map(|secret| SigningSecret::parse(secret).unwrap())
             .collect();
-        Self::selling(Payments::new(catalogue(), secrets).unwrap(), client_ip)
+        Self::selling(
+            Payments::new(catalogue(), secrets, None).unwrap(),
+            client_ip,
+        )
     }
 
     /// [`Self::shop`] over a database file, which the test may also open.

@@ -29,10 +29,12 @@ pub(crate) mod subscription;
 
 use askama::Template;
 use axum::extract::{FromRequestParts, Query};
+use axum::http::header::LOCATION;
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use portal_core::feedback::MAX_MESSAGE_CHARS;
+use portal_core::payment::stripe::api::StripePage;
 use portal_store::{Account, Signals};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -315,6 +317,14 @@ pub(crate) fn render_status(
 /// After a form, the browser fetches `path` (303 See Other).
 pub(crate) fn see_other(path: &str) -> Response {
     Redirect::to(path).into_response()
+}
+
+/// A redirect to `page`, at Stripe, after a form this site sent there.
+/// The content security policy lets a form go on to Stripe's checkout and
+/// customer portal hosts, and nowhere else but here.
+pub(crate) fn see_stripe(page: &StripePage) -> Result<Response, AppError> {
+    let location = HeaderValue::from_str(page.as_str()).map_err(AppError::internal)?;
+    Ok((StatusCode::SEE_OTHER, [(LOCATION, location)]).into_response())
 }
 
 /// The login page, returning to `page` once logged in.

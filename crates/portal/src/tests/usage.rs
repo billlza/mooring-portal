@@ -145,6 +145,7 @@ fn serve_options_become_the_web_configuration() {
         max_accounts: 7,
         payments: None,
         stripe_webhook_secret: None,
+        stripe_api_key: None,
         new_message_signal: None,
     };
     let direct = config(&args(false)).unwrap();

@@ -49,11 +49,16 @@ use axum::middleware::Next;
 
 use crate::config::PublicOrigin;
 
-/// What every page's policy says.
+/// What every page's policy says. A form goes nowhere but here, and on
+/// from here to the two hosts of Stripe's that the portal sends a browser
+/// to after one: the checkout of an order of the introductory offer, and
+/// a subscriber's page of the customer portal (`crate::introductory`).
+/// Browsers hold a form's redirects to `form-action` too.
 macro_rules! base_policy {
     () => {
-        "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; \
-         frame-ancestors 'none'; base-uri 'none'"
+        "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self' \
+         https://checkout.stripe.com https://billing.stripe.com; frame-ancestors 'none'; \
+         base-uri 'none'"
     };
 }
 

@@ -307,9 +307,10 @@ fn the_documented_rollback_leaves_version_7_as_it_was() {
         )
         .unwrap();
     }
-    // Back a version at a time, as `docs/deploy.md` says: what version 9
-    // added goes before what version 8 did.
+    // Back a version at a time, as `docs/deploy.md` says: what version 10
+    // added goes before what version 9 did, and that before version 8's.
     let conn = Connection::open(&rolled_back).unwrap();
+    conn.execute_batch(introductory::ROLLBACK_TO_9).unwrap();
     conn.execute_batch(translations_schema::ROLLBACK_TO_8)
         .unwrap();
     conn.execute_batch(ROLLBACK_TO_7).unwrap();

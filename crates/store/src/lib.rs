@@ -33,6 +33,7 @@ mod entitlements;
 mod error;
 mod feedback;
 mod file;
+mod introductory;
 mod links;
 mod operators;
 mod orders;
@@ -63,6 +64,7 @@ pub use error::{StoreError, UnknownAccount};
 pub use feedback::{
     Conversation, FeedbackId, FeedbackMessage, MAX_KEPT, MAX_SENT_PER_DAY, ReplyError, SendError,
 };
+pub use introductory::{Committed, Held};
 pub use links::{CfmDelivery, LinkError, LinkedProfile, RevokeError};
 pub use operators::{
     AsOperator, NotAllowed, OPERATOR_CONFIRM_SECS, OperatorActions, OperatorError, OperatorSession,

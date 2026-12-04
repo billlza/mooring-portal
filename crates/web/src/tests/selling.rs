@@ -17,7 +17,10 @@ use crate::state::{AppState, StartupError};
 
 /// Starts a portal over the database `file`, selling what `payments`
 /// holds if any.
-fn start(file: &DatabaseFile, payments: Option<Payments>) -> Result<AppState, StartupError> {
+pub(super) fn start(
+    file: &DatabaseFile,
+    payments: Option<Payments>,
+) -> Result<AppState, StartupError> {
     AppState::new(
         Store::open(file.path(), OpenMode::Existing).unwrap(),
         WebConfig {

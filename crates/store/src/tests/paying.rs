@@ -6,7 +6,7 @@ use portal_core::payment::stripe::{
     Event, EventKind, Invoice, InvoicePayment, PaymentStatus, Refunded, Renewal, StripeId,
     SubscriptionChange,
 };
-use portal_core::payment::{Currency, OrderId, OrderTerms, PlanId, PlanKind};
+use portal_core::payment::{Commitment, Currency, OrderId, OrderTerms, PlanId, PlanKind, Sold};
 
 use super::*;
 use crate::{Order, Progress, Recorded};
@@ -23,7 +23,7 @@ fn terms(plan: &str, kind: PlanKind, days: u32, gigabytes: u64, amount: u64) -> 
         traffic_bytes: gigabytes * 1_000_000_000,
         amount,
         currency: gbp(),
-        payment_link_id: format!("plink_1{plan}").replace('-', ""),
+        sold: Sold::OnLink(format!("plink_1{plan}").replace('-', "")),
     }
 }
 
@@ -42,9 +42,27 @@ pub(super) fn pack() -> OrderTerms {
     terms("pack", PlanKind::Traffic, 90, 50, 300)
 }
 
-/// What the catalogue offers: one plan of each kind.
-pub(super) fn on_sale() -> [OrderTerms; 3] {
-    [month(), auto(), pack()]
+/// The introductory offer: a month that renews by itself, £8 for the
+/// first period and £13.50 for each later one, twelve periods held.
+pub(super) fn intro() -> OrderTerms {
+    OrderTerms {
+        plan: PlanId::parse("first-12").unwrap(),
+        kind: PlanKind::MonthAuto,
+        days: 30,
+        traffic_bytes: 100_000_000_000,
+        amount: 800,
+        currency: gbp(),
+        sold: Sold::Introductory(Commitment {
+            renewal_amount: 1350,
+            periods: 12,
+        }),
+    }
+}
+
+/// What the catalogue offers: one plan of each kind, and the
+/// introductory offer.
+pub(super) fn on_sale() -> [OrderTerms; 4] {
+    [month(), auto(), pack(), intro()]
 }
 
 /// A database as a server leaves it that has started with a catalogue of
@@ -111,13 +129,17 @@ pub(super) fn record_all(store: &mut Store, events: &[Event]) {
 
 /// The checkout numbered `n` that an order on `terms` asks for: one
 /// payment `pi_n`, or the subscription `sub_n` with its first invoice
-/// `in_n`.
+/// `in_n`; on the plan's Payment Link, or for the introductory offer on
+/// the checkout the portal opened.
 pub(super) fn checkout(n: u8, order: OrderId, terms: &OrderTerms) -> CheckoutSession {
     let renews = terms.kind.renews();
     CheckoutSession {
         id: sid(&format!("cs_{n}")),
         order: Some(order),
-        payment_link: Some(sid(&terms.payment_link_id)),
+        payment_link: match &terms.sold {
+            Sold::OnLink(link) => Some(sid(link)),
+            Sold::Introductory(_) => None,
+        },
         mode: if renews {
             CheckoutMode::Subscription
         } else {

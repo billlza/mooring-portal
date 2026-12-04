@@ -8,9 +8,13 @@
 //! the plan is still sold on the order's terms. Anything else is the
 //! operator's to look at ([`ReviewReason`]): the portal never guesses what
 //! a payer meant.
+//!
+//! An order's payment page is one of the operator's Payment Links, or,
+//! for the introductory offer, the checkout the portal opened at Stripe
+//! for that order alone ([`Sold`]).
 
-use super::catalogue::{Currency, Plan, PlanId, PlanKind};
-use super::stripe::{CheckoutMode, CheckoutSession, Invoice, PaymentStatus};
+use super::catalogue::{Currency, Introductory, Plan, PlanId, PlanKind};
+use super::stripe::{CheckoutMode, CheckoutSession, Invoice, PaymentStatus, StripeId};
 
 /// What an order is for: its plan's terms when it was placed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,12 +27,35 @@ pub struct OrderTerms {
     pub days: u32,
     /// Its traffic, in bytes.
     pub traffic_bytes: u64,
-    /// Its price, in the currency's hundredths.
+    /// Its price, in the currency's hundredths: for the introductory
+    /// offer's first order, the first period's.
     pub amount: u64,
     /// Its currency.
     pub currency: Currency,
-    /// The id of its payment page at Stripe.
-    pub payment_link_id: String,
+    /// How it is sold: where it is paid, and what its renewals cost.
+    pub sold: Sold,
+}
+
+/// How an order is sold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sold {
+    /// On one of the operator's Payment Links, by the link's id. A plan
+    /// that renews does so at the order's price.
+    OnLink(String),
+    /// As the introductory offer, on the checkout the portal opened at
+    /// Stripe for the order.
+    Introductory(Commitment),
+}
+
+/// What a subscriber to the introductory offer agreed to beyond its first
+/// period.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Commitment {
+    /// What each period after the first costs.
+    pub renewal_amount: u64,
+    /// How many periods are paid before the subscription can be
+    /// cancelled.
+    pub periods: u32,
 }
 
 impl OrderTerms {
@@ -42,21 +69,71 @@ impl OrderTerms {
             traffic_bytes: plan.traffic_bytes,
             amount: plan.amount,
             currency: plan.currency,
-            payment_link_id: plan.payment_link_id.clone(),
+            sold: Sold::OnLink(plan.payment_link_id.clone()),
+        }
+    }
+
+    /// The terms of the introductory offer as the catalogue has it now: a
+    /// month that renews by itself, at the first period's price.
+    #[must_use]
+    pub fn introductory(offer: &Introductory) -> Self {
+        Self {
+            plan: offer.id.clone(),
+            kind: PlanKind::MonthAuto,
+            days: offer.days,
+            traffic_bytes: offer.traffic_bytes,
+            amount: offer.first_amount,
+            currency: offer.currency,
+            sold: Sold::Introductory(Commitment {
+                renewal_amount: offer.renewal_amount,
+                periods: offer.periods,
+            }),
+        }
+    }
+
+    /// The terms of a renewal of an order on these terms: the same, at
+    /// what a renewal costs.
+    #[must_use]
+    pub fn renewed(&self) -> Self {
+        Self {
+            amount: self.renewal_amount(),
+            ..self.clone()
+        }
+    }
+
+    /// What the introductory offer holds an order on these terms to, if
+    /// it is one.
+    #[must_use]
+    pub const fn commitment(&self) -> Option<Commitment> {
+        match self.sold {
+            Sold::OnLink(_) => None,
+            Sold::Introductory(commitment) => Some(commitment),
         }
     }
 
     /// Whether `checkout` is the payment an order on these terms asked
-    /// for; if not, the first thing about it that is not.
-    pub fn accepts(&self, checkout: &CheckoutSession) -> Result<(), ReviewReason> {
+    /// for; if not, the first thing about it that is not. `opened` is the
+    /// checkout the portal opened for the order, if it opened one.
+    pub fn accepts(
+        &self,
+        checkout: &CheckoutSession,
+        opened: Option<&StripeId>,
+    ) -> Result<(), ReviewReason> {
         if checkout.status != PaymentStatus::Paid {
             return Err(ReviewReason::Unpaid);
         }
-        let on_this_page = checkout
-            .payment_link
-            .as_ref()
-            .is_some_and(|link| link.as_str() == self.payment_link_id);
-        if !on_this_page {
+        let on_its_page = match &self.sold {
+            Sold::OnLink(link) => checkout
+                .payment_link
+                .as_ref()
+                .is_some_and(|made_on| made_on.as_str() == link),
+            // Anyone may open a checkout with an order's id as its
+            // reference; only the one the portal opened is the order's.
+            Sold::Introductory(_) => {
+                checkout.payment_link.is_none() && opened == Some(&checkout.id)
+            }
+        };
+        if !on_its_page {
             return Err(ReviewReason::Link);
         }
         // A renewing plan is paid by a subscription, which bills by
@@ -91,7 +168,16 @@ impl OrderTerms {
 
     /// Whether `invoice` is a renewal at these terms.
     pub fn accepts_renewal(&self, invoice: &Invoice) -> Result<(), ReviewReason> {
-        self.priced(Some(invoice.amount_paid), invoice.currency)
+        self.renewed()
+            .priced(Some(invoice.amount_paid), invoice.currency)
+    }
+
+    /// What a renewal of an order on these terms costs.
+    const fn renewal_amount(&self) -> u64 {
+        match self.sold {
+            Sold::OnLink(_) => self.amount,
+            Sold::Introductory(commitment) => commitment.renewal_amount,
+        }
     }
 
     fn priced(&self, amount: Option<u64>, currency: Option<Currency>) -> Result<(), ReviewReason> {

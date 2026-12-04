@@ -56,8 +56,9 @@ fn site_start(caddyfile: &[&str]) -> usize {
 #[test]
 fn the_deployment_notes_start_the_server_with_options_it_has() {
     let servers = servers();
-    // The unit file's line, and the one that replaces it for payments.
-    assert_eq!(servers.len(), 2);
+    // The unit file's line, the one that replaces it for payments, and the
+    // one that replaces that for the introductory offer.
+    assert_eq!(servers.len(), 3);
     for (db, args) in &servers {
         assert_eq!(db.to_str(), Some("/var/lib/mooring-portal/portal.db"));
         assert!(args.listen.ip().is_loopback(), "{}", args.listen);
@@ -66,14 +67,25 @@ fn the_deployment_notes_start_the_server_with_options_it_has() {
     }
     let (_, plain) = &servers[0];
     let (_, paying) = &servers[1];
+    let (_, offering) = &servers[2];
     // Without payments the server reads nothing but its command line.
     assert!(plain.payments.is_none());
     crate::serve::config(plain).unwrap();
     assert!(paying.payments.is_some() && paying.stripe_webhook_secret.is_some());
+    assert!(paying.stripe_api_key.is_none());
+    // The offer adds the key, and nothing else.
+    assert_eq!(
+        offering.stripe_api_key.as_deref(),
+        Some(std::path::Path::new("/etc/mooring-portal/stripe-api-key"))
+    );
+    assert_eq!(offering.payments, paying.payments);
+    assert_eq!(offering.stripe_webhook_secret, paying.stripe_webhook_secret);
     // Taking payments changes neither the address nor who may register.
-    assert_eq!(paying.listen, plain.listen);
-    assert_eq!(paying.origin, plain.origin);
-    assert_eq!(paying.max_accounts, plain.max_accounts);
+    for selling in [paying, offering] {
+        assert_eq!(selling.listen, plain.listen);
+        assert_eq!(selling.origin, plain.origin);
+        assert_eq!(selling.max_accounts, plain.max_accounts);
+    }
 }
 
 #[test]

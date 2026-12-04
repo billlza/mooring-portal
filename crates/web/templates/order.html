@@ -8,6 +8,7 @@
 <div class="container">
   <section class="panel">
     <h2>{{ chrome.t.pay.order_title }}</h2>
+    {% if let Some(notice) = notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
     {% if test_mode %}<p class="alert" role="note">{{ chrome.t.pay.test_mode }}</p>{% endif %}
     <dl class="facts">
       <div>
@@ -41,6 +42,15 @@
     {% when PayAction::Pay with (url) %}
     <p><a class="button" href="{{ url }}" rel="noopener noreferrer">{{ chrome.t.pay.pay }}</a></p>
     <p class="small muted">{{ chrome.t.pay.pay_hint }}</p>
+    {% when PayAction::Checkout with (commitment) %}
+    <p>{{ commitment }}</p>
+    <form method="post" action="/subscription/orders/{{ order.id }}">
+      <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+      <button class="button" type="submit">{{ chrome.t.pay.pay }}</button>
+    </form>
+    <p class="small muted">{{ chrome.t.pay.pay_hint }}</p>
+    {% when PayAction::NotFirst %}
+    <p class="alert" role="note">{{ chrome.t.pay.pay_not_first }}</p>
     {% when PayAction::Stale %}
     <p class="alert" role="note">{{ chrome.t.pay.pay_stale }}</p>
     {% when PayAction::None %}

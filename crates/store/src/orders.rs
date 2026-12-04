@@ -5,18 +5,23 @@
 //! had them then. An account has at most one unpaid order for a plan:
 //! asking again gives the same order while the terms stand, and a new one
 //! in its place once they have changed, so that nobody is sent to pay a
-//! price the catalogue no longer has.
+//! price the catalogue no longer has. An order of the introductory offer
+//! is placed only for a Mooring user who has never paid for a month
+//! (`introductory.rs`).
 //!
 //! Where an order stands is read, never stored: from what Stripe has said
 //! of its payment and from the journal Mooring pulls (`settle.rs`).
 
 use portal_core::auth::TokenDigest;
 use portal_core::payment::stripe::Renewal;
-use portal_core::payment::{Currency, OrderId, OrderTerms, PlanId, PlanKind, ReviewReason};
+use portal_core::payment::{
+    Commitment, Currency, OrderId, OrderTerms, PlanId, PlanKind, ReviewReason, Sold,
+};
 use portal_core::snapshot::MooringUserId;
 use portal_core::time::UnixTime;
 use rusqlite::{Connection, OptionalExtension as _, Row, TransactionBehavior, params};
 
+use crate::introductory::{Held, first_subscription, held};
 use crate::rows::{
     corrupt, count_from_sql, count_to_sql, order_from_sql, time_from_sql, time_to_sql,
     user_from_sql,
@@ -76,6 +81,9 @@ pub struct AutoRenewal {
     pub plan: PlanId,
     /// Whether it will be charged again: never [`Renewal::Ended`].
     pub state: Renewal,
+    /// For the introductory offer, how far its subscriber is through the
+    /// periods they are held to.
+    pub held: Option<Held>,
 }
 
 /// Why an order was not placed.
@@ -92,6 +100,12 @@ pub enum OrderError {
     /// subscription that Stripe may charge again.
     #[error("the account already has a plan that renews by itself")]
     Renewing,
+    /// The introductory offer, for a Mooring user who has paid for a
+    /// month before.
+    #[error(
+        "the Mooring user has paid for a month before, so the introductory offer is not theirs"
+    )]
+    NotFirst,
     /// The database failed.
     #[error(transparent)]
     Store(#[from] StoreError),
@@ -103,11 +117,21 @@ impl From<rusqlite::Error> for OrderError {
     }
 }
 
+/// What an introductory order's `payment_link_id` says: it is paid on a
+/// checkout the portal opens, not on a Payment Link, whose ids all begin
+/// with `plink_`.
+pub(crate) const INTRODUCTORY_PAGE: &str = "introductory";
+/// The columns of an order's terms, in the order [`terms_row`] reads them.
+pub(crate) const TERMS: &str = "plan, plan_kind, days, traffic_bytes, amount, currency,
+     payment_link_id, renewal_amount, periods";
+/// How many columns [`TERMS`] names.
+pub(crate) const TERMS_WIDTH: usize = 9;
 /// The columns [`order_row`] reads, of `orders o` joined to what Stripe
 /// has said of its payment (`stripe_payments p`).
 pub(crate) const ORDER_COLUMNS: &str =
     "o.id, o.mooring_user, o.plan, o.plan_kind, o.days, o.traffic_bytes, o.amount, o.currency,
-     o.payment_link_id, o.created_at, o.paid_at, o.state, o.review_reason, o.renewal_of,
+     o.payment_link_id, o.renewal_amount, o.periods, o.created_at, o.paid_at, o.state,
+     o.review_reason, o.renewal_of,
      (SELECT e.seq FROM entitlements e WHERE e.order_id = o.id AND e.kind = 'grant'),
      COALESCE((SELECT pulled_through FROM pull_access WHERE id = 1), 0),
      COALESCE(p.refunded_amount, 0), COALESCE(p.refunded_in_full, 0),
@@ -115,9 +139,11 @@ pub(crate) const ORDER_COLUMNS: &str =
 /// The join [`ORDER_COLUMNS`] reads from.
 pub(crate) const ORDER_TABLES: &str =
     "orders o LEFT JOIN stripe_payments p ON p.payment_intent = o.payment_intent";
+/// Where the columns of [`ORDER_COLUMNS`] after an order's terms begin.
+const AFTER_TERMS: usize = 2 + TERMS_WIDTH;
 /// How many columns [`ORDER_COLUMNS`] names: what follows them in a query
 /// starts here.
-pub(crate) const ORDER_WIDTH: usize = 19;
+pub(crate) const ORDER_WIDTH: usize = AFTER_TERMS + 10;
 
 /// Whether `orders o`, joined as [`ORDER_TABLES`], has money in the air:
 /// it is paid and neither in the journal nor returned (refunded in full,
@@ -177,6 +203,8 @@ pub(crate) struct TermsRow {
     amount: i64,
     currency: String,
     payment_link_id: String,
+    renewal_amount: Option<i64>,
+    periods: Option<i64>,
 }
 
 /// Reads the columns of [`ORDER_COLUMNS`].
@@ -185,20 +213,20 @@ pub(crate) fn order_row(row: &Row<'_>) -> rusqlite::Result<OrderRow> {
         id: row.get(0)?,
         user: row.get(1)?,
         terms: terms_row(row, 2)?,
-        created_at: row.get(9)?,
-        paid_at: row.get(10)?,
-        state: row.get(11)?,
-        review_reason: row.get(12)?,
-        renewal_of: row.get(13)?,
-        granted: row.get(14)?,
-        pulled_through: row.get(15)?,
-        refunded: row.get(16)?,
-        refunded_in_full: row.get(17)?,
-        disputed: row.get(18)?,
+        created_at: row.get(AFTER_TERMS)?,
+        paid_at: row.get(AFTER_TERMS + 1)?,
+        state: row.get(AFTER_TERMS + 2)?,
+        review_reason: row.get(AFTER_TERMS + 3)?,
+        renewal_of: row.get(AFTER_TERMS + 4)?,
+        granted: row.get(AFTER_TERMS + 5)?,
+        pulled_through: row.get(AFTER_TERMS + 6)?,
+        refunded: row.get(AFTER_TERMS + 7)?,
+        refunded_in_full: row.get(AFTER_TERMS + 8)?,
+        disputed: row.get(AFTER_TERMS + 9)?,
     })
 }
 
-/// Reads an order's seven columns of terms, the first at `from`.
+/// Reads an order's columns of terms ([`TERMS`]), the first at `from`.
 pub(crate) fn terms_row(row: &Row<'_>, from: usize) -> rusqlite::Result<TermsRow> {
     Ok(TermsRow {
         plan: row.get(from)?,
@@ -208,6 +236,8 @@ pub(crate) fn terms_row(row: &Row<'_>, from: usize) -> rusqlite::Result<TermsRow
         amount: row.get(from + 4)?,
         currency: row.get(from + 5)?,
         payment_link_id: row.get(from + 6)?,
+        renewal_amount: row.get(from + 7)?,
+        periods: row.get(from + 8)?,
     })
 }
 
@@ -225,8 +255,28 @@ impl TermsRow {
             amount: count_from_sql(self.amount, "order's amount")?,
             currency: Currency::parse(&self.currency)
                 .ok_or_else(|| invalid("order's currency", &self.currency))?,
-            payment_link_id: self.payment_link_id,
+            sold: sold_from_sql(self.payment_link_id, self.renewal_amount, self.periods)?,
         })
+    }
+}
+
+/// How an order is sold, from its page and what its renewals cost: an
+/// introductory order has both of those, and any other neither.
+fn sold_from_sql(
+    page: String,
+    renewal_amount: Option<i64>,
+    periods: Option<i64>,
+) -> Result<Sold, StoreError> {
+    match (page.as_str(), renewal_amount, periods) {
+        (INTRODUCTORY_PAGE, Some(renewal_amount), Some(periods)) => {
+            Ok(Sold::Introductory(Commitment {
+                renewal_amount: count_from_sql(renewal_amount, "order's renewal amount")?,
+                periods: u32::try_from(periods)
+                    .map_err(|_| corrupt("order's periods", periods.to_string()))?,
+            }))
+        }
+        (link, None, None) if link != INTRODUCTORY_PAGE => Ok(Sold::OnLink(page)),
+        _ => Err(corrupt("order's payment page", format!("{page:?}"))),
     }
 }
 
@@ -266,25 +316,47 @@ impl OrderRow {
     }
 }
 
-/// An order's terms as its row's seven columns: plan, kind, days,
-/// traffic, amount, currency and payment page.
-pub(crate) type TermsColumns<'a> = (&'a str, &'static str, i64, i64, i64, &'static str, &'a str);
+/// An order's terms as its row's columns ([`TERMS`]).
+pub(crate) struct TermsColumns<'a> {
+    pub(crate) plan: &'a str,
+    pub(crate) kind: &'static str,
+    pub(crate) days: i64,
+    pub(crate) traffic_bytes: i64,
+    pub(crate) amount: i64,
+    pub(crate) currency: &'static str,
+    pub(crate) page: &'a str,
+    pub(crate) renewal_amount: Option<i64>,
+    pub(crate) periods: Option<i64>,
+}
 
-/// `terms` as the seven columns of an order's row.
+/// `terms` as the columns of an order's row.
 pub(crate) fn terms_to_sql(terms: &OrderTerms) -> Result<TermsColumns<'_>, StoreError> {
-    Ok((
-        terms.plan.as_str(),
-        terms.kind.as_str(),
-        i64::from(terms.days),
-        count_to_sql(terms.traffic_bytes, "order's traffic")?,
-        count_to_sql(terms.amount, "order's amount")?,
-        terms.currency.as_str(),
-        terms.payment_link_id.as_str(),
-    ))
+    let (page, renewal_amount, periods) = match &terms.sold {
+        Sold::OnLink(link) => (link.as_str(), None, None),
+        Sold::Introductory(commitment) => (
+            INTRODUCTORY_PAGE,
+            Some(count_to_sql(
+                commitment.renewal_amount,
+                "order's renewal amount",
+            )?),
+            Some(i64::from(commitment.periods)),
+        ),
+    };
+    Ok(TermsColumns {
+        plan: terms.plan.as_str(),
+        kind: terms.kind.as_str(),
+        days: i64::from(terms.days),
+        traffic_bytes: count_to_sql(terms.traffic_bytes, "order's traffic")?,
+        amount: count_to_sql(terms.amount, "order's amount")?,
+        currency: terms.currency.as_str(),
+        page,
+        renewal_amount,
+        periods,
+    })
 }
 
 /// Whether `account` has a subscription that Stripe may charge again.
-fn renewing(conn: &Connection, account: AccountId) -> Result<bool, StoreError> {
+pub(crate) fn renewing(conn: &Connection, account: AccountId) -> Result<bool, StoreError> {
     Ok(conn.query_row(
         &format!(
             "SELECT EXISTS (SELECT 1 FROM {RENEWAL_TABLES}
@@ -327,11 +399,15 @@ impl Store {
         if terms.kind.renews() && renewing(&tx, account)? {
             return Err(OrderError::Renewing);
         }
+        if terms.commitment().is_some() && !first_subscription(&tx, &user)? {
+            return Err(OrderError::NotFirst);
+        }
         let unpaid = tx
             .query_row(
-                "SELECT id, mooring_user, plan, plan_kind, days, traffic_bytes, amount, currency,
-                        payment_link_id
-                 FROM orders WHERE account_id = ?1 AND plan = ?2 AND state = 'pending'",
+                &format!(
+                    "SELECT id, mooring_user, {TERMS}
+                     FROM orders WHERE account_id = ?1 AND plan = ?2 AND state = 'pending'"
+                ),
                 params![account.0, terms.plan.as_str()],
                 |row| {
                     Ok((
@@ -348,22 +424,25 @@ impl Store {
             }
             tx.execute("DELETE FROM orders WHERE id = ?1", [&id])?;
         }
-        let (plan, kind, days, traffic_bytes, amount, currency, link) = terms_to_sql(terms)?;
+        let columns = terms_to_sql(terms)?;
         tx.execute(
-            "INSERT INTO orders (id, account_id, mooring_user, plan, plan_kind, days,
-                 traffic_bytes, amount, currency, payment_link_id, created_at, state)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'pending')",
+            &format!(
+                "INSERT INTO orders (id, account_id, mooring_user, {TERMS}, created_at, state)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 'pending')"
+            ),
             params![
                 fresh.as_str(),
                 account.0,
                 user,
-                plan,
-                kind,
-                days,
-                traffic_bytes,
-                amount,
-                currency,
-                link,
+                columns.plan,
+                columns.kind,
+                columns.days,
+                columns.traffic_bytes,
+                columns.amount,
+                columns.currency,
+                columns.page,
+                columns.renewal_amount,
+                columns.periods,
                 time_to_sql(now),
             ],
         )?;
@@ -403,25 +482,42 @@ impl Store {
     /// The subscriptions of `account` that Stripe may charge again, oldest
     /// first.
     pub fn renewals_of(&self, account: AccountId) -> Result<Vec<AutoRenewal>, StoreError> {
-        let rows: Vec<(String, String)> = self
+        let rows: Vec<(String, String, String, TermsRow)> = self
             .conn
             .prepare(&format!(
-                "SELECT o.plan, COALESCE(s.state, 'active') FROM {RENEWAL_TABLES}
+                "SELECT o.plan, COALESCE(s.state, 'active'), o.subscription, {}
+                 FROM {RENEWAL_TABLES}
                  WHERE o.account_id = ?1 AND o.renewal_of IS NULL AND {RENEWS}
-                 ORDER BY o.created_at, o.id"
+                 ORDER BY o.created_at, o.id",
+                qualified_terms("o")
             ))?
-            .query_map([account.0], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .query_map([account.0], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, terms_row(row, 3)?))
+            })?
             .collect::<Result<_, _>>()?;
         rows.into_iter()
-            .map(|(plan, state)| {
+            .map(|(plan, state, subscription, terms)| {
+                let commitment = terms.checked()?.commitment();
                 Ok(AutoRenewal {
                     plan: PlanId::parse(&plan)
                         .ok_or_else(|| corrupt("order's plan", format!("{plan:?}")))?,
                     state: renewal_from_sql(&state)?,
+                    held: commitment
+                        .map(|commitment| held(&self.conn, &subscription, commitment))
+                        .transpose()?,
                 })
             })
             .collect()
     }
+}
+
+/// [`TERMS`] as the columns of the table `alias`.
+pub(crate) fn qualified_terms(alias: &str) -> String {
+    TERMS
+        .split(',')
+        .map(|column| format!("{alias}.{}", column.trim()))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// A subscription's state read back.

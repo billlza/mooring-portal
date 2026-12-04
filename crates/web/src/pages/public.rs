@@ -9,7 +9,7 @@ use crate::assets::{AssetPaths, VIEW};
 use crate::error::AppError;
 use crate::i18n::Item;
 use crate::state::AppState;
-use crate::view::{PlanView, ReleaseView};
+use crate::view::{OfferView, PlanView, ReleaseView};
 
 crate::pages::page_templates!(HomePage, DownloadPage, PlansPage, HelpPage);
 
@@ -58,6 +58,8 @@ struct PlansPage {
 
 /// The plans page's price list.
 struct Prices {
+    /// The introductory offer, with whom it is for.
+    offer: Option<OfferView>,
     plans: Vec<PlanView>,
     /// The catalogue's payment pages take no real payments.
     test_mode: bool,
@@ -110,6 +112,9 @@ pub(crate) async fn plans(
     let prices = state.payments().map(|payments| {
         let catalogue = payments.catalogue();
         Prices {
+            offer: catalogue
+                .introductory()
+                .map(|offer| OfferView::of(offer, t)),
             plans: catalogue
                 .plans()
                 .iter()

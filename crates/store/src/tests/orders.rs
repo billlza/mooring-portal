@@ -102,7 +102,7 @@ fn asking_again_gives_the_same_unpaid_order_while_its_terms_stand() {
         |terms| terms.days = 31,
         |terms| terms.traffic_bytes += 1,
         |terms| terms.currency = portal_core::payment::Currency::parse("usd").unwrap(),
-        |terms| terms.payment_link_id = "plink_1Other".to_owned(),
+        |terms| terms.sold = portal_core::payment::Sold::OnLink("plink_1Other".to_owned()),
         |terms| terms.kind = portal_core::payment::PlanKind::Traffic,
     ];
     for (fresh, change) in (5..).zip(changes) {
@@ -204,6 +204,7 @@ fn a_renewing_plan_is_not_ordered_twice_while_stripe_may_charge_for_it() {
         vec![AutoRenewal {
             plan: auto().plan,
             state,
+            held: None,
         }]
     };
     // Stripe has said nothing of the subscription: it is running.

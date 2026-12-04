@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use portal_core::auth::{HashError, RandomError};
 use portal_core::payment::CatalogueError;
 use portal_core::payment::stripe::SecretError;
+use portal_core::payment::stripe::api::{ApiError, ApiKeyError};
 use portal_core::profile::ProfileError;
 use portal_core::release::ReleaseError;
 use portal_core::snapshot::SnapshotError;
@@ -14,7 +15,7 @@ use portal_store::{
     AccountProfileError, ApproveError, BanError, BindError, DeleteError, DiscardError,
     DismissError, ImportError, OperatorError, ProfileImportError, StoreError, UnbindError,
 };
-use portal_web::{OriginError, SecretCount, SignalPathError, StartupError};
+use portal_web::{OriginError, PaymentsError, SignalPathError, StartupError};
 
 /// Why the host's translator gave no answer to a question of `translate`.
 #[derive(Debug, thiserror::Error)]
@@ -165,8 +166,59 @@ pub enum CommandError {
         path: PathBuf,
         /// How many it holds.
         #[source]
-        source: SecretCount,
+        source: PaymentsError,
     },
+    /// The catalogue makes an introductory offer and no key of Stripe's was
+    /// given, or a key was given and it makes none.
+    #[error(transparent)]
+    StripeKeyUse(PaymentsError),
+    /// The file of Stripe's key is open to other users of the host.
+    #[error(
+        "the Stripe key file {path} has mode {mode:o}, so other users may read it; restrict it \
+         with `chmod 600`"
+    )]
+    StripeKeyFileOpen {
+        /// The file.
+        path: PathBuf,
+        /// Its permission bits.
+        mode: u32,
+    },
+    /// The file of Stripe's key holds something that is not a restricted
+    /// key. What it holds is not repeated.
+    #[error("{path}: {source}")]
+    StripeKey {
+        /// The file.
+        path: PathBuf,
+        /// Why it was refused.
+        #[source]
+        source: ApiKeyError,
+    },
+    /// The key is of the other mode than the catalogue's: Stripe's test
+    /// mode, or real money.
+    #[error(
+        "{path} holds a key of Stripe's {}, and the catalogue is of its {}: give the key of the \
+         catalogue's mode",
+        mode(*livemode),
+        mode(!*livemode)
+    )]
+    StripeKeyMode {
+        /// The file.
+        path: PathBuf,
+        /// Whether the key is of real money.
+        livemode: bool,
+    },
+    /// The program that calls Stripe cannot be run.
+    #[error("cannot run {program}, which calls Stripe for the introductory offer: {source}")]
+    Curl {
+        /// The program.
+        program: PathBuf,
+        /// Why not.
+        #[source]
+        source: io::Error,
+    },
+    /// Stripe did not make what it was asked to.
+    #[error("Stripe did not make the configuration: {0}")]
+    Stripe(#[source] ApiError),
     /// An input file could not be read.
     #[error("cannot read {path}: {source}")]
     Read {
@@ -246,4 +298,9 @@ pub enum CommandError {
     /// Writing the command's output failed.
     #[error("cannot write the output: {0}")]
     Output(#[from] io::Error),
+}
+
+/// The name of Stripe's mode: of real money, or its test mode.
+const fn mode(livemode: bool) -> &'static str {
+    if livemode { "live mode" } else { "test mode" }
 }

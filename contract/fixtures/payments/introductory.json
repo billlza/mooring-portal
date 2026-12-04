@@ -1,0 +1,38 @@
+{
+  "format": "mooring-portal-payments",
+  "version": 1,
+  "livemode": false,
+  "currency": "gbp",
+  "plans": [
+    {
+      "id": "month-100",
+      "kind": "month",
+      "days": 30,
+      "traffic_gb": 100,
+      "amount": 800,
+      "payment_link": "https://buy.stripe.com/test_SynthMonth",
+      "payment_link_id": "plink_1SynthMonth"
+    },
+    {
+      "id": "pack-50",
+      "kind": "traffic",
+      "days": 90,
+      "traffic_gb": 50,
+      "amount": 300,
+      "payment_link": "https://buy.stripe.com/test_SynthPack",
+      "payment_link_id": "plink_1SynthPack"
+    }
+  ],
+  "introductory": {
+    "id": "first-12",
+    "days": 30,
+    "traffic_gb": 100,
+    "first_amount": 800,
+    "renewal_amount": 1350,
+    "periods": 12,
+    "price": "price_1SynthIntro",
+    "coupon": "SynthFirst550",
+    "cancel_portal_configuration": "bpc_1SynthCancel"
+  },
+  "manage_subscription_url": null
+}

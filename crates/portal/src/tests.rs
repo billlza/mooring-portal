@@ -14,6 +14,7 @@ mod profile_for_account;
 mod profiles;
 mod release;
 mod rentals;
+mod stripe;
 mod translate;
 mod translate_failures;
 mod translator_units;

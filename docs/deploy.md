@@ -313,7 +313,7 @@ systemctl restart caddy
 - **有测试核对**（`crates/portal/src/tests/deploy.rs`）：
   - 这里的站点名就是门户的 `--origin`，转发的地址就是门户的 `--listen`；
   - 站点里没有 `log`，`encode` 只用于 `/assets/`；
-  - 第 4 节和第 7 节的两行 `ExecStart` 能被门户的命令行解析。
+  - 第 4 节和第 7 节的三行 `ExecStart` 能被门户的命令行解析。
 
 ## 6. 让用户进来之前的检查
 
@@ -379,6 +379,11 @@ systemctl restart caddy
 
 另外，80 端口的请求以 `308` 转到 HTTPS；首页经 IPv4 和 IPv6 都打得开。
 
+数据库第 10 版（首次订阅优惠，`docs/payments.md` 第 2.10 节；运营者 2026-12-04 要求，还没有部署）：
+- 迁移给 `orders` 加两列（`renewal_amount`、`periods`，只有首次订阅优惠的订单有值），新建 `checkouts` 表（门户为每张这样的订单最后开的结账页编号），不改已有的行，线上的数据不会让它失败。
+- 部署这一版本身不卖首次订阅优惠：要等运营者在 Stripe 做好第 3.1 节的几步、套餐文件加上 `introductory`、启动参数加上 `--stripe-api-key`（第 7 节）。不加的话，门户和第 9 版的程序一样。
+- 要撤销第 10 版，先停掉门户，用门户的账号在数据库上执行 `DROP TABLE checkouts; ALTER TABLE orders DROP COLUMN periods; ALTER TABLE orders DROP COLUMN renewal_amount; PRAGMA user_version = 9;`。执行后的结构和第 9 版完全相同（`crates/store/src/tests/introductory.rs` 里有测试）；要接着往回撤，先做这一步，再做上面第 9 版那一步（也有测试）。已经有人买了首次订阅优惠时不要撤：旧程序不认得它的续期价，之后每次续费都会进"需要运营者核对"。
+
 ## 7. 之后
 
 - **下载页**：定时器和两个服务见 `docs/releases.md` 第 4 节。
@@ -401,6 +406,21 @@ systemctl restart caddy
   - 签名密钥只有属主能读（这里属主是门户的账号）。
 
   不符合时门户拒绝启动。
+
+- **首次订阅优惠**：先按 `docs/payments.md` 第 3.1 节在 Stripe 做好，受限密钥只有门户的账号能读：
+
+  ```bash
+  install -o mooring-portal -g mooring-portal -m 0600 stripe-api-key /etc/mooring-portal/stripe-api-key
+  sudo -u mooring-portal /usr/local/bin/mooring-portal --db /var/lib/mooring-portal/portal.db stripe-cancel-configuration --stripe-api-key /etc/mooring-portal/stripe-api-key --origin https://moorlight.app
+  ```
+
+  第二行在 Stripe 建一份允许取消的客户门户配置，把它打印出的 `bpc_…` 写进套餐文件。套餐文件加上 `introductory` 一段、`manage_subscription_url` 改成 `null` 之后，在线上的 `ExecStart`（在 `mooring-portal.service.d/50-live-payments.conf` 里）末尾加上 `--stripe-api-key` 和密钥文件，别的参数一个不动，再 `systemctl daemon-reload`、`systemctl restart mooring-portal`。照本节上面的写法，加上之后是下面这样；线上的文件名、`--max-accounts` 的上限以主机上的为准，不要照抄这一行：
+
+  ```ini
+  ExecStart=/usr/local/bin/mooring-portal --db /var/lib/mooring-portal/portal.db serve --listen 127.0.0.1:8080 --origin https://moorlight.app --behind-proxy --max-accounts 1 --payments /etc/mooring-portal/catalogue.json --stripe-webhook-secret /etc/mooring-portal/stripe-webhook-secret --new-message-signal /var/lib/mooring-portal/new-message --stripe-api-key /etc/mooring-portal/stripe-api-key
+  ```
+
+  主机上要有 `/usr/bin/curl`，门户启动时会先确认它能运行。密钥的模式和套餐文件的不一样、文件别人能读、套餐文件里没有 `introductory` 却给了密钥，或者数据库里还有从 Payment Link 买的、还会续费的订阅时，门户拒绝启动（`docs/payments.md` 第 2.10 节）。
 
 - **Mooring**：
   - 在门户主机上用 `pull-token` 生成拉取令牌，令牌只显示这一次（`docs/payments.md` 第 3 节第 8 步）；

@@ -28,12 +28,12 @@ Mooring 的用户门户，对外品牌为 **泊光 Moorlight**：夜里引船进
 | `crates/store` | SQLite 持久化：表结构与迁移、账号、会话、绑定、快照导入、配置包导入、订阅链接、下载页提供的 CFM 发布、订单、Stripe 通知的记账与对账、给 Mooring 的清单与游标、封禁的银行卡、Mac 租赁的预订、反馈的对话与留言的译文；文件以 0600 创建 |
 | `crates/web` | HTTP 层（axum）：页面与模板（askama，编译期检查）、会话、CSRF、限流、安全响应头、中英文文案、品牌、样式与程序生成的主图；下单与订单页，以及给机器用的两个地址（Stripe 的通知、Mooring 的拉取）；Mac 租赁页与预订 |
 | `crates/web/assets/js` | 首页场景的脚本和聊天脚本 `chat.mjs`（ES 模块，不经打包，编进二进制）；它们的测试在 `test/` 子目录里，不随站点提供 |
-| `crates/portal` | 二进制 `mooring-portal`：`serve`、运营者命令，以及主机上的单元运行的 `translate` |
+| `crates/portal` | 二进制 `mooring-portal`：`serve`、运营者命令，以及主机上的单元运行的 `translate`；首次订阅优惠调用 Stripe 时用主机的 `/usr/bin/curl` |
 | `crates/portal/translator` | 主机上的翻译服务 `translator.mjs`（Node 脚本，不编进二进制，装在主机上，由 systemd 按连接启动）和它要的文件清单 `files.txt`；它的测试在 `test/` 子目录里 |
 | `contract/fixtures/v1/` | 快照契约的合成样例与金样 |
 | `contract/fixtures/cfm-profiles-v2/` | 配置包契约的合成样例与金样（凭据都是假的，地址都在文档保留网段） |
 | `contract/fixtures/cfm-release/` | GitHub 对 CFM 0.5.1 和它的重新构建 0.5.1-build.51006 这两次发布的描述（删去了发布说明和上传者资料），以及每条校验规则各一份被拒绝的样例 |
-| `contract/fixtures/payments/` | 合成的套餐文件（链接和编号都是编的） |
+| `contract/fixtures/payments/` | 合成的套餐文件（链接和编号都是编的）；`introductory.json` 带首次订阅优惠 |
 | `contract/fixtures/stripe-events/` | 合成的 Stripe 事件，照 Stripe 文档里的形状写成，付款人的资料都是编的；每种门户要处理的事件和几种它该放过的 |
 | `contract/fixtures/entitlements-v1/` | 给 Mooring 的清单的金样 |
 | `docs/contract/portal-snapshot-v1.md` | 快照契约规范，含 Mooring 侧导出器的映射建议 |
@@ -41,7 +41,7 @@ Mooring 的用户门户，对外品牌为 **泊光 Moorlight**：夜里引船进
 | `docs/contract/entitlements-v1.md` | 清单契约规范：Mooring 怎样拉取、每种记录的意思、Mooring 一侧要做的事 |
 | `docs/security.md` | 安全设计、威胁模型与剩余风险 |
 | `docs/subscription-links.md` | 订阅链接与配置文件的决定、设计与剩余风险 |
-| `docs/payments.md` | 支付：运营者的决定、做法（Stripe Payment Links + Webhook，Mooring 来拉）、开通步骤、套餐文件的格式、运营者命令、还没做的事、本地演练 |
+| `docs/payments.md` | 支付：运营者的决定、做法（Stripe Payment Links + Webhook，Mooring 来拉；首次订阅优惠由门户开结账页）、开通步骤、套餐文件的格式、运营者命令、还没做的事、本地演练 |
 | `docs/releases.md` | 下载页怎样跟随 CFM 的发布：决定、门户读什么信什么、这改变了什么、部署时的定时器 |
 | `docs/rentals.md` | Mac 租赁：运营者的决定、配置与价格、预订的做法、页面、运营者的步骤与还没定的 |
 | `docs/notices.md` | 新消息提醒：Telegram 和飞书各自知道什么、令牌和地址放在哪、脚本和 systemd 单元 |
@@ -174,6 +174,7 @@ cargo run -p mooring-portal -- --db target/demo/portal.db import-profile --accou
 | `discard-test-payments` | 在 Mooring 上关闭演练后，删掉原门户数据库的测试订单、付款和通知记录，并抹除副本。保留账号、绑定、封禁名单、拉取令牌和清单序号。装着真钱付款的数据库拒绝（`docs/payments.md` 第 2.9 节） |
 | `erase-deleted` | 把已删除的行从数据库文件和日志里抹掉。删除或改写数据的命令都会自己做；它们报告别的连接一直占着数据库、没能做完时，再运行它 |
 | `translate --translator <socket>` | 让主机上的翻译服务看一遍还没问过的用户留言：认出语言，把留言译成页面的语言存下，运营者的对话页显示在留言下面（`docs/translation.md`）。由主机上的单元在用户留言后运行，输出只有条数；连不上翻译服务或有留言没问成时以 1 退出，留言等下一次 |
+| `stripe-cancel-configuration --stripe-api-key <文件> --origin <网址>` | 首次订阅优惠用：用这把受限密钥在 Stripe 建一份允许"在本期结束时取消"的客户门户配置，打印它的编号 `bpc_…`，写进套餐文件（`docs/payments.md` 第 3.1 节）。不打开数据库 |
 
 绑定流程：用户注册后，在 FaceTime 语音通话中把账户页上的账号编号念给运营者；运营者**按编号绑定，不按邮箱绑定**（原因见 `docs/security.md` 第 2 节）。编号不区分大小写，字母 o、i、l 会按 0、1、1 读入。绑定时要填的 Mooring 用户编号是运营者自己 Mooring 里的：`mooringctl user add` 打印的 10 位，也是 Mooring 控制台“用户”页里别名下面那行，用户看不到它。2026-12-04 运营者向用户要这个编号，用户找不到，于是运营页的“账号”页上也写明了这一点（运营者当天要求）。
 
@@ -188,6 +189,7 @@ cargo run -p mooring-portal -- --db target/demo/portal.db import-profile --accou
 - 代理可以压缩 `/assets/` 下的响应（样式、图片和脚本都是公开的固定内容，压缩后小得多），不要压缩页面（`docs/security.md` 第 6 节）。代理不得改写或去掉门户的 `Content-Security-Policy`；代理自己生成的错误页要带 `X-Content-Type-Options: nosniff`。
 - `--origin` 写浏览器实际使用的 `https://` 地址，即 `https://moorlight.app`；只有 localhost 可以用 `http://`。订阅链接就建在这个地址上，CFM 只接受公网 HTTPS 域名或公网 IP。
 - 收款时，`serve` 要加 `--payments <套餐文件>` 和 `--stripe-webhook-secret <密钥文件>`（两个一起给，`docs/payments.md` 第 3 节）。套餐文件只能让属主改写，密钥文件只能让属主读。一个数据库只装一种模式（测试或正式）的付款；数据库里还有没了结的付款时，不能去掉这两个参数启动（同一文档第 2.9 节）。Stripe 要能从公网访问 `/stripe/webhook`，Mooring 要能访问 `/api/mooring/entitlements`；代理把这两个地址原样转给门户，不改请求体（签名是对原始字节算的），不记录 `Authorization` 请求头。主机的时钟要准：签名时间与本机相差超过 5 分钟的通知会被拒绝。
+- 卖首次订阅优惠时，`serve` 还要加 `--stripe-api-key <密钥文件>`：一把 Stripe 受限密钥，只有结账页和客户门户的写权限（`docs/payments.md` 第 2.10、3.1 节，`docs/security.md` 第 11 节）。密钥文件只能让属主读，模式要和套餐文件的一样。门户用主机的 `/usr/bin/curl` 调用 `api.stripe.com`，主机因此要能访问它。
 - 数据库文件及其备份保持 0600，并当作节点凭据保管。删号和封禁抹不到已经做好的备份，备份要定期轮换。
 - `serve` 收到 SIGINT 或 SIGTERM 后会处理完进行中的请求再退出（有测试）。
 

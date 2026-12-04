@@ -13,6 +13,7 @@ mod csrf;
 mod failures;
 mod feedback;
 mod home;
+mod introductory;
 mod logs;
 mod machines;
 mod misc;

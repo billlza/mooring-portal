@@ -8,6 +8,7 @@ mod erasure;
 mod failures;
 mod feedback;
 mod file;
+mod introductory;
 mod journal;
 mod leaving;
 mod links;

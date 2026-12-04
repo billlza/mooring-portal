@@ -28,6 +28,9 @@ struct Inner {
     config: WebConfig,
     assets: Assets,
     chat_policy: ChatPolicy,
+    /// Held while a checkout of the introductory offer is opened
+    /// (`crate::introductory`).
+    checkout_turn: tokio::sync::Mutex<()>,
 }
 
 /// Why the web layer could not start.
@@ -50,6 +53,17 @@ pub enum StartupError {
          `discard-test-payments`"
     )]
     PaymentsOutstanding,
+    /// The catalogue sells the introductory offer while a subscription
+    /// bought on a Payment Link may still renew: its subscriber could not
+    /// cancel it.
+    #[error(
+        "the catalogue sells the introductory offer, and a subscription bought on a Payment \
+         Link may still renew (`orders` lists it): with the offer on sale, the subscription \
+         page has no link to Stripe's customer portal, whose default configuration cannot \
+         cancel, so its subscriber could not cancel it; sell the offer once it has ended, or \
+         is set to end, or have it cancelled at Stripe"
+    )]
+    RenewingOutsideOffer,
     /// The database failed.
     #[error(transparent)]
     Store(#[from] StoreError),
@@ -65,8 +79,9 @@ impl AppState {
     ///
     /// A portal that sells makes `store` hold the payments of its
     /// catalogue's mode, and does not start over one that holds the
-    /// other's. A portal that does not sell does not start over a store
-    /// with money in the air.
+    /// other's; one that sells the introductory offer does not start while
+    /// a subscription bought otherwise may renew. A portal that does not
+    /// sell does not start over a store with money in the air.
     pub fn new(
         mut store: Store,
         config: WebConfig,
@@ -74,7 +89,14 @@ impl AppState {
         clock: Arc<dyn Clock>,
     ) -> Result<Self, StartupError> {
         match &config.payments {
-            Some(payments) => store.enter_payment_mode(payments.catalogue().livemode())?,
+            Some(payments) => {
+                store.enter_payment_mode(payments.catalogue().livemode())?;
+                if payments.catalogue().introductory().is_some()
+                    && store.renewing_outside_offer()?
+                {
+                    return Err(StartupError::RenewingOutsideOffer);
+                }
+            }
             None if store.payments_outstanding()? => {
                 return Err(StartupError::PaymentsOutstanding);
             }
@@ -89,6 +111,7 @@ impl AppState {
             config,
             assets: Assets::build(),
             chat_policy,
+            checkout_turn: tokio::sync::Mutex::new(()),
         })))
     }
 
@@ -121,6 +144,12 @@ impl AppState {
     /// The policy of the pages that run the chat script.
     pub(crate) fn chat_policy(&self) -> &ChatPolicy {
         &self.0.chat_policy
+    }
+
+    /// What a request holds while it opens a checkout of the introductory
+    /// offer, so that checkouts are opened one at a time.
+    pub(crate) fn checkout_turn(&self) -> &tokio::sync::Mutex<()> {
+        &self.0.checkout_turn
     }
 
     /// Tells the host, if the operator asked for it, that a user's message

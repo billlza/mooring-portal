@@ -330,6 +330,34 @@ pub(crate) struct PayText {
     pub(crate) note_disputed: &'static str,
     pub(crate) notice_unbound: &'static str,
     pub(crate) notice_plan_gone: &'static str,
+    /// The introductory offer's name.
+    pub(crate) kind_introductory: &'static str,
+    /// What the offer costs and buys, period by period: takes `{first}`,
+    /// `{renewal}`, `{days}` and `{traffic}`.
+    pub(crate) offer_terms: &'static str,
+    /// What its subscriber is held to, and when they may cancel: takes
+    /// `{periods}` and `{total}`.
+    pub(crate) offer_commitment: &'static str,
+    /// Who may take it.
+    pub(crate) offer_who: &'static str,
+    /// What its checkout at Stripe says above the button, at most 1,200
+    /// characters: takes the names of both phrases above.
+    pub(crate) checkout_terms: &'static str,
+    /// An order of the offer that its account may no longer take.
+    pub(crate) pay_not_first: &'static str,
+    pub(crate) notice_not_first: &'static str,
+    pub(crate) notice_checkout_failed: &'static str,
+    /// The order's checkout is paid, and Stripe has yet to tell the portal.
+    pub(crate) notice_checkout_paid: &'static str,
+    /// A subscriber to the offer, held to its periods: takes `{paid}` and
+    /// `{periods}`.
+    pub(crate) held: &'static str,
+    /// One who has paid them all: takes `{periods}`.
+    pub(crate) held_served: &'static str,
+    /// The way to Stripe's customer portal while they are held.
+    pub(crate) manage_held: &'static str,
+    pub(crate) manage_opened_hint: &'static str,
+    pub(crate) notice_manage_failed: &'static str,
 }
 
 /// The Mac rental page: the machines on offer, how to pay for them, and

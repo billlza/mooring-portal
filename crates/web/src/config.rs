@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use portal_core::payment::stripe::SigningSecret;
-use portal_core::payment::{Catalogue, OrderTerms};
+use portal_core::payment::stripe::api::Transport;
+use portal_core::payment::{Catalogue, Introductory, OrderTerms};
 use portal_core::time::UnixTime;
 
 /// The longest a login session lasts.
@@ -107,35 +108,73 @@ impl NewMessageSignal {
     }
 }
 
-/// What the portal needs to take orders: the operator's catalogue, and
-/// the secrets Stripe signs its deliveries with. The portal holds no key
-/// of Stripe's that could charge, refund or look anything up.
+/// What the portal needs to take orders: the operator's catalogue, the
+/// secrets Stripe signs its deliveries with, and, for a catalogue that
+/// makes an introductory offer, what carries the portal's calls to Stripe
+/// for that offer. The portal holds no key of Stripe's that could charge,
+/// refund or look a payment up: the one those calls are made with opens
+/// checkouts and sessions of Stripe's customer portal, and reads them back
+/// (`docs/security.md`, section 11).
 #[derive(Debug, Clone)]
 pub struct Payments {
     catalogue: Catalogue,
     on_sale: Arc<[OrderTerms]>,
     secrets: Vec<SigningSecret>,
+    stripe: Option<Arc<dyn Transport>>,
 }
 
-/// The signing secrets given are not one or two.
+/// Payments that do not go together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("give one signing secret, or two while one is being rolled, not {0}")]
-pub struct SecretCount(pub usize);
+pub enum PaymentsError {
+    /// The signing secrets given are not one or two.
+    #[error("give one signing secret, or two while one is being rolled, not {0}")]
+    SecretCount(usize),
+    /// The catalogue makes an introductory offer, which the portal sells by
+    /// calling Stripe, and nothing was given to call it with.
+    #[error(
+        "the catalogue makes an introductory offer, whose checkouts the portal opens at Stripe: \
+         give the restricted key it opens them with (--stripe-api-key)"
+    )]
+    NoStripeKey,
+    /// Something was given to call Stripe with, and the catalogue makes no
+    /// introductory offer, the one thing that calls it.
+    #[error(
+        "the catalogue makes no introductory offer, and nothing else calls Stripe: give no key \
+         (--stripe-api-key)"
+    )]
+    UnusedStripeKey,
+}
 
 impl Payments {
     /// Payments on `catalogue`, with Stripe's deliveries believed under
     /// any of `secrets`: the endpoint's one, or its old and its new while
-    /// the operator rolls it.
-    pub fn new(catalogue: Catalogue, secrets: Vec<SigningSecret>) -> Result<Self, SecretCount> {
-        if matches!(secrets.len(), 1 | 2) {
-            Ok(Self {
-                on_sale: catalogue.plans().iter().map(OrderTerms::of).collect(),
-                catalogue,
-                secrets,
-            })
-        } else {
-            Err(SecretCount(secrets.len()))
+    /// the operator rolls it. `stripe` carries the calls to Stripe that
+    /// sell the catalogue's introductory offer; it is given for a catalogue
+    /// that makes one, and for no other.
+    pub fn new(
+        catalogue: Catalogue,
+        secrets: Vec<SigningSecret>,
+        stripe: Option<Arc<dyn Transport>>,
+    ) -> Result<Self, PaymentsError> {
+        if !matches!(secrets.len(), 1 | 2) {
+            return Err(PaymentsError::SecretCount(secrets.len()));
         }
+        match (catalogue.introductory(), &stripe) {
+            (Some(_), None) => return Err(PaymentsError::NoStripeKey),
+            (None, Some(_)) => return Err(PaymentsError::UnusedStripeKey),
+            _ => {}
+        }
+        Ok(Self {
+            on_sale: catalogue
+                .plans()
+                .iter()
+                .map(OrderTerms::of)
+                .chain(catalogue.introductory().map(OrderTerms::introductory))
+                .collect(),
+            catalogue,
+            secrets,
+            stripe,
+        })
     }
 
     /// What the portal sells.
@@ -143,10 +182,17 @@ impl Payments {
         &self.catalogue
     }
 
-    /// The terms of every plan on sale: a payment for an order placed on
-    /// other terms is not granted unseen.
+    /// The terms of every plan on sale, the introductory offer's among
+    /// them: a payment for an order placed on other terms is not granted
+    /// unseen.
     pub(crate) fn on_sale(&self) -> Arc<[OrderTerms]> {
         Arc::clone(&self.on_sale)
+    }
+
+    /// The catalogue's introductory offer, with what carries the calls to
+    /// Stripe that sell it, if the catalogue makes one.
+    pub(crate) fn introductory(&self) -> Option<(&Introductory, &Arc<dyn Transport>)> {
+        self.catalogue.introductory().zip(self.stripe.as_ref())
     }
 
     /// The secrets Stripe's deliveries are believed under.
@@ -338,7 +384,8 @@ mod tests {
         let secret =
             |n: u8| SigningSecret::parse(&format!("whsec_{}", n.to_string().repeat(20))).unwrap();
         for count in [1_u8, 2] {
-            let payments = Payments::new(catalogue(), (0..count).map(secret).collect()).unwrap();
+            let payments =
+                Payments::new(catalogue(), (0..count).map(secret).collect(), None).unwrap();
             assert_eq!(payments.secrets().len(), usize::from(count));
             assert_eq!(payments.catalogue().plans().len(), 1);
             assert_eq!(
@@ -349,11 +396,14 @@ mod tests {
             assert!(!format!("{payments:?}").contains("whsec_"));
         }
         for count in [0_u8, 3] {
-            let refused = Payments::new(catalogue(), (0..count).map(secret).collect());
-            assert_eq!(refused.err(), Some(SecretCount(usize::from(count))));
+            let refused = Payments::new(catalogue(), (0..count).map(secret).collect(), None);
+            assert_eq!(
+                refused.err(),
+                Some(PaymentsError::SecretCount(usize::from(count)))
+            );
         }
         assert_eq!(
-            SecretCount(0).to_string(),
+            PaymentsError::SecretCount(0).to_string(),
             "give one signing secret, or two while one is being rolled, not 0"
         );
     }

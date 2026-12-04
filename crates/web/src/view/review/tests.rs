@@ -3,7 +3,7 @@
 
 use portal_core::account::AccountCode;
 use portal_core::payment::stripe::StripeId;
-use portal_core::payment::{Currency, OrderId, OrderTerms, PlanId, PlanKind};
+use portal_core::payment::{Currency, OrderId, OrderTerms, PlanId, PlanKind, Sold};
 use portal_core::snapshot::MooringUserId;
 use portal_core::time::UnixTime;
 use portal_store::{Order, StoreError};
@@ -25,7 +25,7 @@ fn waiting(why: Option<ReviewReason>, card: Option<CardVerdict>) -> OperatorOrde
                 traffic_bytes: 100_000_000_000,
                 amount: 800,
                 currency: Currency::parse("gbp").unwrap(),
-                payment_link_id: "plink_1month".to_owned(),
+                sold: Sold::OnLink("plink_1month".to_owned()),
             },
             created_at: UnixTime::from_secs(1_793_880_000).unwrap(),
             paid_at: Some(UnixTime::from_secs(1_793_883_600).unwrap()),

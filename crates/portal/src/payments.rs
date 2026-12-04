@@ -6,18 +6,21 @@ use std::fs::File;
 use std::io::{Read as _, Write};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
+use std::sync::Arc;
 
 use portal_core::account::Email;
 use portal_core::auth::{BanDigest, SecretToken};
+use portal_core::payment::stripe::api::{ApiKey, ApiKeyError, Transport};
 use portal_core::payment::stripe::{CardFingerprint, Renewal, SigningSecret, StripeId};
 use portal_core::payment::{
     CardVerdict, Catalogue, Currency, MAX_CATALOGUE_BYTES, OrderId, OrderTerms, ReviewReason,
 };
 use portal_core::time::Clock;
 use portal_store::{OperatorOrder, Progress, Store, StrayPayment, StrayReason};
-use portal_web::Payments;
+use portal_web::{Payments, PaymentsError};
 
 use crate::CommandError;
+use crate::stripe::Curl;
 
 /// The latest orders `orders` lists.
 const LATEST_ORDERS: u32 = 20;
@@ -25,12 +28,24 @@ const LATEST_ORDERS: u32 = 20;
 /// times over.
 pub(crate) const MAX_SECRET_FILE_BYTES: usize = 4_096;
 
-/// Reads the catalogue and the signing secrets `serve` was given.
+/// The most a file holding Stripe's key may hold: one key fits many times
+/// over.
+const MAX_KEY_FILE_BYTES: usize = 4_096;
+
+/// Reads the catalogue, the signing secrets and, for a catalogue that makes
+/// an introductory offer, the file of the key the offer is sold with, as
+/// `serve` was given them; that key's calls are made with the curl at
+/// `curl`.
 ///
 /// The catalogue must be a file that only its owner can change: whoever
 /// writes it decides what is sold, for how much, and on whose payment
 /// pages.
-pub(crate) fn load(catalogue: &Path, secrets: &Path) -> Result<Payments, CommandError> {
+pub(crate) fn load(
+    catalogue: &Path,
+    secrets: &Path,
+    key: Option<&Path>,
+    curl: &Path,
+) -> Result<Payments, CommandError> {
     let (file, mode) = open(catalogue)?;
     if mode & 0o022 != 0 {
         return Err(CommandError::CatalogueFileOpen {
@@ -49,12 +64,60 @@ pub(crate) fn load(catalogue: &Path, secrets: &Path) -> Result<Payments, Command
         path: catalogue.to_owned(),
         source,
     })?;
-    Payments::new(catalogue_read, signing_secrets(secrets)?).map_err(|source| {
-        CommandError::SecretCount {
+    let secrets_read = signing_secrets(secrets)?;
+    // Said before the key is read: the two go together or not at all.
+    match (catalogue_read.introductory(), key) {
+        (Some(_), None) => return Err(CommandError::StripeKeyUse(PaymentsError::NoStripeKey)),
+        (None, Some(_)) => {
+            return Err(CommandError::StripeKeyUse(PaymentsError::UnusedStripeKey));
+        }
+        _ => {}
+    }
+    let stripe = match key {
+        Some(path) => {
+            let key = stripe_key(path)?;
+            if key.livemode() != catalogue_read.livemode() {
+                return Err(CommandError::StripeKeyMode {
+                    path: path.to_owned(),
+                    livemode: key.livemode(),
+                });
+            }
+            Some(Arc::new(Curl::at(curl, key)?) as Arc<dyn Transport>)
+        }
+        None => None,
+    };
+    Payments::new(catalogue_read, secrets_read, stripe).map_err(|source| match source {
+        PaymentsError::SecretCount(_) => CommandError::SecretCount {
             path: secrets.to_owned(),
             source,
-        }
+        },
+        other => CommandError::StripeKeyUse(other),
     })
+}
+
+/// The restricted key of Stripe's in the file at `path`, on a line of its
+/// own. The file must be its owner's alone: the key opens checkouts at
+/// Stripe, and reads what Stripe knows of their payers. A file longer
+/// than any key is refused rather than read in part. What it holds is
+/// never repeated.
+pub(crate) fn stripe_key(path: &Path) -> Result<ApiKey, CommandError> {
+    let (file, mode) = open(path)?;
+    if mode & 0o077 != 0 {
+        return Err(CommandError::StripeKeyFileOpen {
+            path: path.to_owned(),
+            mode,
+        });
+    }
+    let refused = |source| CommandError::StripeKey {
+        path: path.to_owned(),
+        source,
+    };
+    let bytes = read(file, path, MAX_KEY_FILE_BYTES + 1)?;
+    if bytes.len() > MAX_KEY_FILE_BYTES {
+        return Err(refused(ApiKeyError::Malformed));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| refused(ApiKeyError::Malformed))?;
+    ApiKey::parse(text.trim()).map_err(refused)
 }
 
 /// Opens the file at `path`, and gives it with its permission bits.
@@ -251,7 +314,10 @@ fn bought(terms: &OrderTerms) -> String {
 const fn why(reason: ReviewReason) -> &'static str {
     match reason {
         ReviewReason::Unpaid => "its checkout was completed without a payment",
-        ReviewReason::Link => "it was paid on another payment page than its plan's",
+        ReviewReason::Link => {
+            "it was paid on another payment page than its plan's, or, for the introductory \
+             offer, on another checkout than the one the portal opened for it"
+        }
         ReviewReason::Mode => {
             "its checkout is not the kind its plan asks for: one payment, or a subscription"
         }

@@ -286,7 +286,8 @@ impl TestApp {
 
 /// The policy of every response but the home page's.
 pub(crate) const STRICT_POLICY: &str = "default-src 'none'; style-src 'self'; img-src 'self'; \
-                                        form-action 'self'; frame-ancestors 'none'; \
+                                        form-action 'self' https://checkout.stripe.com \
+                                        https://billing.stripe.com; frame-ancestors 'none'; \
                                         base-uri 'none'";
 
 impl Browser {

@@ -9,12 +9,19 @@
 //!
 //! The file is the operator's own and holds no secret, so a refusal may
 //! name the plan it is about.
+//!
+//! Besides the plans on Payment Links, a catalogue may hold one
+//! introductory offer ([`Introductory`]): a plan that renews by itself,
+//! cheaper in its first period, which the portal sells only to a Mooring
+//! user who has never paid for a month, on a checkout it opens at Stripe
+//! for each order (`docs/payments.md`, section 2.10).
 
 use std::collections::HashSet;
 use std::fmt;
 
 use serde::Deserialize;
 
+use super::stripe::StripeId;
 use crate::json::Malformation;
 
 /// The largest catalogue accepted, in bytes.
@@ -38,6 +45,12 @@ const PAYMENT_PAGES: &str = "https://buy.stripe.com/";
 /// Where the page for managing a renewal must be: Stripe's customer
 /// portal.
 const MANAGE_PAGES: &str = "https://billing.stripe.com/p/login/";
+/// The most periods an introductory offer may hold its subscriber to.
+const MAX_PERIODS: u32 = 60;
+/// What a Stripe price's id begins with.
+const PRICE: &str = "price_";
+/// What the id of a configuration of Stripe's customer portal begins with.
+const PORTAL_CONFIGURATION: &str = "bpc_";
 /// Why a catalogue was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CatalogueError {
@@ -89,6 +102,57 @@ pub enum CatalogueError {
     /// A plan renews by itself, but nothing says where to cancel it.
     #[error("a month_auto plan needs manage_subscription_url, where its user cancels the renewal")]
     NoManageUrl,
+    /// The introductory offer's id is not a plan's id, or is a plan's.
+    #[error(
+        "introductory: its id must be 1 to 32 of a-z, 0-9 and -, neither begin nor end with -, \
+         and be no plan's"
+    )]
+    IntroductoryId,
+    /// The introductory offer's days are out of range.
+    #[error("introductory: its days must be between 1 and {MAX_DAYS}")]
+    IntroductoryDays,
+    /// The introductory offer's traffic is out of range.
+    #[error("introductory: its traffic_gb must be between 1 and {MAX_TRAFFIC_GB}")]
+    IntroductoryTraffic,
+    /// The introductory offer's prices are out of range, or its first is
+    /// not the cheaper.
+    #[error(
+        "introductory: first_amount and renewal_amount must be between 1 and {MAX_AMOUNT} \
+         hundredths, and first_amount less than renewal_amount"
+    )]
+    IntroductoryAmount,
+    /// The introductory offer's periods are out of range.
+    #[error("introductory: its periods must be between 1 and {MAX_PERIODS}")]
+    IntroductoryPeriods,
+    /// The introductory offer's price is not a Stripe price's id.
+    #[error("introductory: its price must be {PRICE} and letters, digits or _")]
+    IntroductoryPrice,
+    /// The introductory offer's coupon is not a Stripe coupon's id.
+    #[error("introductory: its coupon must be 1 to 64 letters, digits, _ or -")]
+    IntroductoryCoupon,
+    /// The configuration that lets a subscription be cancelled is not one
+    /// of Stripe's customer portal.
+    #[error(
+        "introductory: its cancel_portal_configuration must be {PORTAL_CONFIGURATION} and \
+         letters, digits or _"
+    )]
+    IntroductoryConfiguration,
+    /// An introductory offer beside plans that renew: Stripe's customer
+    /// portal by default lets no subscription be cancelled while the
+    /// offer's commitment runs, which would hold theirs as well.
+    #[error(
+        "a catalogue with an introductory offer sells no month_auto plan: the customer \
+         portal's default lets no subscription be cancelled, which would hold theirs too"
+    )]
+    IntroductoryBesideRenewing,
+    /// An introductory offer, and a page for managing renewals: the
+    /// portal makes its subscribers' pages at Stripe itself, and a page
+    /// anyone can sign in to must not be offered beside them.
+    #[error(
+        "a catalogue with an introductory offer has manage_subscription_url null: the portal \
+         makes its subscribers' pages at Stripe itself"
+    )]
+    IntroductoryWithManageUrl,
 }
 
 /// What a plan is.
@@ -243,12 +307,60 @@ pub struct Plan {
     pub payment_link_id: String,
 }
 
+/// The introductory offer (`docs/payments.md`, section 2.10): a plan that
+/// renews by itself, cheaper in its first period, sold only to a Mooring
+/// user who has never paid for a month.
+///
+/// Stripe has no page for it that the portal could link to. The portal
+/// opens a checkout for each order, at [`Self::price`] with
+/// [`Self::coupon`] taken off the first invoice, and lets the subscription
+/// be cancelled, with [`Self::cancel_configuration`], only once
+/// [`Self::periods`] periods are paid.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Introductory {
+    /// Its id, which orders and the feed name it by, as they name a plan.
+    pub id: PlanId,
+    /// The days each period lasts.
+    pub days: u32,
+    /// Each period's traffic quota, in bytes.
+    pub traffic_bytes: u64,
+    /// What the first period costs, in the currency's hundredths.
+    pub first_amount: u64,
+    /// What each later period costs.
+    pub renewal_amount: u64,
+    /// How many periods are paid before the subscription can be
+    /// cancelled.
+    pub periods: u32,
+    /// Its currency: the catalogue's.
+    pub currency: Currency,
+    /// The Stripe price each period is billed at: `renewal_amount` every
+    /// `days` days.
+    pub price: StripeId,
+    /// The Stripe coupon that takes what the first period saves off the
+    /// first invoice.
+    pub coupon: String,
+    /// The configuration of Stripe's customer portal that lets a
+    /// subscription be cancelled at the end of its period.
+    pub cancel_configuration: StripeId,
+}
+
+impl Introductory {
+    /// What the periods its subscriber is held to cost together.
+    #[must_use]
+    pub fn committed_amount(&self) -> u64 {
+        let later = u64::from(self.periods).saturating_sub(1);
+        self.first_amount
+            .saturating_add(self.renewal_amount.saturating_mul(later))
+    }
+}
+
 /// The operator's catalogue.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Catalogue {
     livemode: bool,
     plans: Vec<Plan>,
     manage_url: Option<String>,
+    introductory: Option<Introductory>,
 }
 
 #[derive(Deserialize)]
@@ -260,6 +372,7 @@ struct Written {
     currency: String,
     plans: Vec<WrittenPlan>,
     manage_subscription_url: Option<String>,
+    introductory: Option<WrittenIntroductory>,
 }
 
 #[derive(Deserialize)]
@@ -272,6 +385,20 @@ struct WrittenPlan {
     amount: u64,
     payment_link: String,
     payment_link_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WrittenIntroductory {
+    id: String,
+    days: u32,
+    traffic_gb: u64,
+    first_amount: u64,
+    renewal_amount: u64,
+    periods: u32,
+    price: String,
+    coupon: String,
+    cancel_portal_configuration: String,
 }
 
 impl Catalogue {
@@ -342,10 +469,23 @@ impl Catalogue {
         if manage_url.is_none() && plans.iter().any(|plan| plan.kind.renews()) {
             return Err(CatalogueError::NoManageUrl);
         }
+        let introductory = written
+            .introductory
+            .map(|offer| introductory(offer, currency, &ids))
+            .transpose()?;
+        if introductory.is_some() {
+            if plans.iter().any(|plan| plan.kind.renews()) {
+                return Err(CatalogueError::IntroductoryBesideRenewing);
+            }
+            if manage_url.is_some() {
+                return Err(CatalogueError::IntroductoryWithManageUrl);
+            }
+        }
         Ok(Self {
             livemode: written.livemode,
             plans,
             manage_url,
+            introductory,
         })
     }
 
@@ -374,6 +514,71 @@ impl Catalogue {
     pub fn manage_url(&self) -> Option<&str> {
         self.manage_url.as_deref()
     }
+
+    /// The introductory offer, if the catalogue makes one.
+    #[must_use]
+    pub const fn introductory(&self) -> Option<&Introductory> {
+        self.introductory.as_ref()
+    }
+}
+
+/// The introductory offer as written, checked; `taken` holds the plans'
+/// ids, which it must not share.
+fn introductory(
+    offer: WrittenIntroductory,
+    currency: Currency,
+    taken: &HashSet<String>,
+) -> Result<Introductory, CatalogueError> {
+    let id = PlanId::parse(&offer.id)
+        .filter(|_| !taken.contains(&offer.id))
+        .ok_or(CatalogueError::IntroductoryId)?;
+    if !(1..=MAX_DAYS).contains(&offer.days) {
+        return Err(CatalogueError::IntroductoryDays);
+    }
+    if !(1..=MAX_TRAFFIC_GB).contains(&offer.traffic_gb) {
+        return Err(CatalogueError::IntroductoryTraffic);
+    }
+    let priced = |amount| (1..=MAX_AMOUNT).contains(&amount);
+    if !(priced(offer.first_amount)
+        && priced(offer.renewal_amount)
+        && offer.first_amount < offer.renewal_amount)
+    {
+        return Err(CatalogueError::IntroductoryAmount);
+    }
+    if !(1..=MAX_PERIODS).contains(&offer.periods) {
+        return Err(CatalogueError::IntroductoryPeriods);
+    }
+    let price = stripe_id(&offer.price, PRICE).ok_or(CatalogueError::IntroductoryPrice)?;
+    let coupon_valid = (1..=64).contains(&offer.coupon.len())
+        && offer
+            .coupon
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
+    if !coupon_valid {
+        return Err(CatalogueError::IntroductoryCoupon);
+    }
+    let cancel_configuration = stripe_id(&offer.cancel_portal_configuration, PORTAL_CONFIGURATION)
+        .ok_or(CatalogueError::IntroductoryConfiguration)?;
+    Ok(Introductory {
+        id,
+        days: offer.days,
+        traffic_bytes: offer.traffic_gb * GB,
+        first_amount: offer.first_amount,
+        renewal_amount: offer.renewal_amount,
+        periods: offer.periods,
+        currency,
+        price,
+        coupon: offer.coupon,
+        cancel_configuration,
+    })
+}
+
+/// `text` as the id of one of Stripe's objects whose ids begin with
+/// `prefix`.
+fn stripe_id(text: &str, prefix: &str) -> Option<StripeId> {
+    text.strip_prefix(prefix)
+        .filter(|rest| word(rest, true))
+        .and_then(|_| StripeId::parse(text).ok())
 }
 
 /// Whether `url` is `prefix` and then a word: a page of that host and

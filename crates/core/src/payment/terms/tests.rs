@@ -76,7 +76,7 @@ fn an_orders_terms_are_its_plans_when_it_was_placed() {
             traffic_bytes: 50_000_000_000,
             amount: 300,
             currency: Currency::parse("gbp").unwrap(),
-            payment_link_id: "plink_1Pack".to_owned(),
+            sold: Sold::OnLink("plink_1Pack".to_owned()),
         }
     );
     assert_ne!(terms("month"), terms("auto"));
@@ -85,26 +85,26 @@ fn an_orders_terms_are_its_plans_when_it_was_placed() {
 #[test]
 fn the_payment_an_order_asked_for_is_accepted() {
     assert_eq!(
-        terms("month").accepts(&paid_once("plink_1Month", 800)),
+        terms("month").accepts(&paid_once("plink_1Month", 800), None),
         Ok(())
     );
     assert_eq!(
-        terms("pack").accepts(&paid_once("plink_1Pack", 300)),
+        terms("pack").accepts(&paid_once("plink_1Pack", 300), None),
         Ok(())
     );
-    assert_eq!(terms("auto").accepts(&subscribed()), Ok(()));
+    assert_eq!(terms("auto").accepts(&subscribed(), None), Ok(()));
     // A subscription's checkout may name its first payment as well.
     let with_payment = CheckoutSession {
         payment_intent: Some(id("pi_3")),
         ..subscribed()
     };
-    assert_eq!(terms("auto").accepts(&with_payment), Ok(()));
+    assert_eq!(terms("auto").accepts(&with_payment, None), Ok(()));
     // Which order it named is not these terms' to judge.
     let named = CheckoutSession {
         order: crate::payment::OrderId::parse("0123456789abcdefghjk").ok(),
         ..paid_once("plink_1Month", 800)
     };
-    assert_eq!(terms("month").accepts(&named), Ok(()));
+    assert_eq!(terms("month").accepts(&named, None), Ok(()));
 }
 
 #[test]
@@ -114,13 +114,19 @@ fn a_checkout_without_a_payment_is_not_one() {
             status,
             ..paid_once("plink_1Month", 800)
         };
-        assert_eq!(terms("month").accepts(&checkout), Err(ReviewReason::Unpaid));
+        assert_eq!(
+            terms("month").accepts(&checkout, None),
+            Err(ReviewReason::Unpaid)
+        );
         // That comes first, whatever else is wrong with it.
         let wrong = CheckoutSession {
             status,
             ..paid_once("plink_1Pack", 1)
         };
-        assert_eq!(terms("month").accepts(&wrong), Err(ReviewReason::Unpaid));
+        assert_eq!(
+            terms("month").accepts(&wrong, None),
+            Err(ReviewReason::Unpaid)
+        );
     }
 }
 
@@ -137,7 +143,7 @@ fn a_payment_on_another_page_is_not_the_orders() {
             ..paid_once("plink_1Month", 800)
         };
         assert_eq!(
-            terms("month").accepts(&checkout),
+            terms("month").accepts(&checkout, None),
             Err(ReviewReason::Link),
             "{link:?}"
         );
@@ -147,7 +153,10 @@ fn a_payment_on_another_page_is_not_the_orders() {
         mode: CheckoutMode::Subscription,
         ..paid_once("plink_1Pack", 1)
     };
-    assert_eq!(terms("month").accepts(&wrong), Err(ReviewReason::Link));
+    assert_eq!(
+        terms("month").accepts(&wrong, None),
+        Err(ReviewReason::Link)
+    );
 }
 
 #[test]
@@ -174,7 +183,7 @@ fn a_checkout_of_another_kind_is_not_the_orders() {
         },
     ] {
         assert_eq!(
-            once.accepts(&checkout),
+            once.accepts(&checkout, None),
             Err(ReviewReason::Mode),
             "{checkout:?}"
         );
@@ -198,7 +207,7 @@ fn a_checkout_of_another_kind_is_not_the_orders() {
         },
     ] {
         assert_eq!(
-            renewing.accepts(&checkout),
+            renewing.accepts(&checkout, None),
             Err(ReviewReason::Mode),
             "{checkout:?}"
         );
@@ -208,7 +217,7 @@ fn a_checkout_of_another_kind_is_not_the_orders() {
         amount_total: Some(1),
         ..paid_once("plink_1Auto", 750)
     };
-    assert_eq!(renewing.accepts(&wrong), Err(ReviewReason::Mode));
+    assert_eq!(renewing.accepts(&wrong, None), Err(ReviewReason::Mode));
 }
 
 #[test]
@@ -228,7 +237,7 @@ fn a_payment_of_another_price_is_not_the_orders() {
             ..paid_once("plink_1Month", 800)
         };
         assert_eq!(
-            month.accepts(&checkout),
+            month.accepts(&checkout, None),
             Err(ReviewReason::Amount),
             "{amount:?} {currency:?}"
         );
@@ -295,7 +304,7 @@ fn terms_are_still_sold_only_as_the_catalogue_has_them_now() {
             ..month.clone()
         },
         OrderTerms {
-            payment_link_id: "plink_1Other".to_owned(),
+            sold: Sold::OnLink("plink_1Other".to_owned()),
             ..month.clone()
         },
     ] {
@@ -338,4 +347,173 @@ fn reasons_and_verdicts_are_written_and_read_back() {
     }
     assert_eq!(CardVerdict::parse("Clear"), None);
     assert_eq!(CardVerdict::parse(""), None);
+}
+
+/// A catalogue with the introductory offer: £8 first, then £13.50, for
+/// twelve periods.
+fn with_offer() -> Catalogue {
+    Catalogue::parse(
+        r#"{
+            "format": "mooring-portal-payments",
+            "version": 1,
+            "livemode": false,
+            "currency": "gbp",
+            "plans": [
+                {"id": "month", "kind": "month", "days": 30, "traffic_gb": 100, "amount": 1500,
+                 "payment_link": "https://buy.stripe.com/test_month", "payment_link_id": "plink_1Month"}
+            ],
+            "manage_subscription_url": null,
+            "introductory": {"id": "first-12", "days": 30, "traffic_gb": 100,
+                "first_amount": 800, "renewal_amount": 1350, "periods": 12,
+                "price": "price_1Synth", "coupon": "first8",
+                "cancel_portal_configuration": "bpc_1Synth"}
+        }"#,
+    )
+    .unwrap()
+}
+
+fn introductory() -> OrderTerms {
+    OrderTerms::introductory(with_offer().introductory().unwrap())
+}
+
+/// The checkout the portal opened, `cs_test_intro`, paid at `amount`.
+fn opened_and_paid(amount: u64) -> CheckoutSession {
+    CheckoutSession {
+        id: id("cs_test_intro"),
+        payment_link: None,
+        amount_total: Some(amount),
+        ..subscribed()
+    }
+}
+
+#[test]
+fn the_introductory_offer_is_a_month_that_renews_at_its_first_price() {
+    assert_eq!(
+        introductory(),
+        OrderTerms {
+            plan: PlanId::parse("first-12").unwrap(),
+            kind: PlanKind::MonthAuto,
+            days: 30,
+            traffic_bytes: 100_000_000_000,
+            amount: 800,
+            currency: Currency::parse("gbp").unwrap(),
+            sold: Sold::Introductory(Commitment {
+                renewal_amount: 1350,
+                periods: 12,
+            }),
+        }
+    );
+    assert_eq!(
+        introductory().commitment(),
+        Some(Commitment {
+            renewal_amount: 1350,
+            periods: 12
+        })
+    );
+    assert_eq!(terms("auto").commitment(), None);
+    // A renewal is the same, at its own price; a plan on a link renews at
+    // its one price.
+    assert_eq!(
+        introductory().renewed(),
+        OrderTerms {
+            amount: 1350,
+            ..introductory()
+        }
+    );
+    assert_eq!(introductory().renewed().renewed(), introductory().renewed());
+    assert_eq!(terms("auto").renewed(), terms("auto"));
+}
+
+#[test]
+fn an_introductory_order_is_paid_only_on_the_checkout_the_portal_opened() {
+    let terms = introductory();
+    let opened = id("cs_test_intro");
+    assert_eq!(terms.accepts(&opened_and_paid(800), Some(&opened)), Ok(()));
+    // Not opened, opened another, or made on a Payment Link: not its page.
+    for (checkout, opened) in [
+        (opened_and_paid(800), None),
+        (opened_and_paid(800), Some(id("cs_test_other"))),
+        (
+            CheckoutSession {
+                payment_link: Some(id("plink_1Month")),
+                ..opened_and_paid(800)
+            },
+            Some(opened.clone()),
+        ),
+    ] {
+        assert_eq!(
+            terms.accepts(&checkout, opened.as_ref()),
+            Err(ReviewReason::Link),
+            "{checkout:?} {opened:?}"
+        );
+    }
+    // A plan on a link is not paid by a checkout the portal opened.
+    assert_eq!(
+        self::terms("auto").accepts(&opened_and_paid(750), Some(&opened)),
+        Err(ReviewReason::Link)
+    );
+    // It is a subscription, at the first period's price.
+    let once = CheckoutSession {
+        mode: CheckoutMode::Payment,
+        subscription: None,
+        payment_intent: Some(id("pi_3")),
+        ..opened_and_paid(800)
+    };
+    assert_eq!(terms.accepts(&once, Some(&opened)), Err(ReviewReason::Mode));
+    for amount in [1350, 799, 0] {
+        assert_eq!(
+            terms.accepts(&opened_and_paid(amount), Some(&opened)),
+            Err(ReviewReason::Amount),
+            "{amount}"
+        );
+    }
+}
+
+#[test]
+fn an_introductory_renewal_is_accepted_at_the_renewal_price_only() {
+    let invoice = |amount_paid| Invoice {
+        id: id("in_2"),
+        subscription: id("sub_1"),
+        reason: BillingReason::Cycle,
+        amount_paid,
+        currency: gbp(),
+    };
+    for terms in [introductory(), introductory().renewed()] {
+        assert_eq!(terms.accepts_renewal(&invoice(1350)), Ok(()));
+        for amount in [800, 1349, 1351] {
+            assert_eq!(
+                terms.accepts_renewal(&invoice(amount)),
+                Err(ReviewReason::Amount),
+                "{amount}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_introductory_offer_is_still_sold_only_on_its_terms() {
+    let catalogue = with_offer();
+    let mut on_sale: Vec<OrderTerms> = catalogue.plans().iter().map(OrderTerms::of).collect();
+    on_sale.push(introductory());
+    assert_eq!(introductory().still_sold(&on_sale), Ok(()));
+    for commitment in [
+        Commitment {
+            renewal_amount: 1300,
+            periods: 12,
+        },
+        Commitment {
+            renewal_amount: 1350,
+            periods: 6,
+        },
+    ] {
+        let changed = OrderTerms {
+            sold: Sold::Introductory(commitment),
+            ..introductory()
+        };
+        assert_eq!(changed.still_sold(&on_sale), Err(ReviewReason::Terms));
+    }
+    assert_eq!(
+        introductory().still_sold(&on_sale[..1]),
+        Err(ReviewReason::Terms)
+    );
 }

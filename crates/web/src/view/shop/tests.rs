@@ -231,7 +231,7 @@ fn an_order_says_what_has_since_happened_to_the_money() {
 fn an_unpaid_order_is_paid_at_its_plans_page_while_its_terms_stand() {
     let bound = user("pilotusera");
     let unpaid = order("month", Progress::Pending);
-    let pay = |lang| PayAction::of(&unpaid, &catalogue(), Some(&bound), lang);
+    let pay = |lang| PayAction::of(&unpaid, &catalogue(), Some(&bound), false, lang);
     assert_eq!(
         pay(Lang::Zh),
         PayAction::Pay(
@@ -248,7 +248,13 @@ fn an_unpaid_order_is_paid_at_its_plans_page_while_its_terms_stand() {
     );
     // The catalogue's price for the plan has changed.
     assert_eq!(
-        PayAction::of(&unpaid, &catalogue_at(900, false), Some(&bound), Lang::Zh),
+        PayAction::of(
+            &unpaid,
+            &catalogue_at(900, false),
+            Some(&bound),
+            false,
+            Lang::Zh
+        ),
         PayAction::Stale
     );
     // The catalogue no longer has the plan.
@@ -260,13 +266,13 @@ fn an_unpaid_order_is_paid_at_its_plans_page_while_its_terms_stand() {
         ..unpaid.clone()
     };
     assert_eq!(
-        PayAction::of(&gone, &catalogue(), Some(&bound), Lang::Zh),
+        PayAction::of(&gone, &catalogue(), Some(&bound), false, Lang::Zh),
         PayAction::Stale
     );
     // The account is bound to another user now, or to none.
     for binding in [Some(user("pilotuserb")), None] {
         assert_eq!(
-            PayAction::of(&unpaid, &catalogue(), binding.as_ref(), Lang::Zh),
+            PayAction::of(&unpaid, &catalogue(), binding.as_ref(), false, Lang::Zh),
             PayAction::Stale,
             "{binding:?}"
         );
@@ -280,11 +286,11 @@ fn an_unpaid_order_is_paid_at_its_plans_page_while_its_terms_stand() {
     ] {
         let paid = order("month", progress);
         assert_eq!(
-            PayAction::of(&paid, &catalogue(), Some(&bound), Lang::Zh),
+            PayAction::of(&paid, &catalogue(), Some(&bound), false, Lang::Zh),
             PayAction::None
         );
         assert_eq!(
-            PayAction::of(&paid, &catalogue_at(900, false), None, Lang::Zh),
+            PayAction::of(&paid, &catalogue_at(900, false), None, false, Lang::Zh),
             PayAction::None
         );
     }
@@ -296,15 +302,16 @@ fn the_shop_says_whether_a_plan_renews_and_where_to_stop_it() {
     let renewal = |state| AutoRenewal {
         plan: catalogue().plans()[1].id.clone(),
         state,
+        held: None,
     };
     let orders = [order("month", Progress::Checking)];
-    let none = ShopView::of(&catalogue(), &orders, &[], zh());
-    assert_eq!((none.renewal, none.manage_url.as_deref()), (None, None));
+    let none = ShopView::of(&catalogue(), &orders, &[], false, zh());
+    assert_eq!((none.renewal, &none.manage), (None, &Manage::None));
     assert!(none.plans.iter().all(|plan| !plan.blocked));
     assert_eq!(none.orders, [OrderView::of(&orders[0], zh())]);
     assert!(none.test_mode);
-    assert!(!ShopView::of(&catalogue_at(800, true), &[], &[], zh()).test_mode);
-    let manage = Some("https://billing.stripe.com/p/login/test_manage");
+    assert!(!ShopView::of(&catalogue_at(800, true), &[], &[], false, zh()).test_mode);
+    let manage = Manage::SignIn("https://billing.stripe.com/p/login/test_manage".to_owned());
     for (renewals, said) in [
         (vec![renewal(Renewal::Active)], p.renewing_active),
         (vec![renewal(Renewal::Ending)], p.renewing_ending),
@@ -318,9 +325,9 @@ fn the_shop_says_whether_a_plan_renews_and_where_to_stop_it() {
             p.renewing_ending,
         ),
     ] {
-        let shop = ShopView::of(&catalogue(), &[], &renewals, zh());
+        let shop = ShopView::of(&catalogue(), &[], &renewals, false, zh());
         assert_eq!(shop.renewal, Some(said), "{renewals:?}");
-        assert_eq!(shop.manage_url.as_deref(), manage);
+        assert_eq!(shop.manage, manage);
         assert_eq!(
             shop.plans
                 .iter()

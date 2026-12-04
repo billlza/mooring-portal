@@ -17,7 +17,8 @@ use portal_core::snapshot::{MooringUserId, MooringUserIdError};
 #[command(name = "mooring-portal", version)]
 pub(crate) struct Cli {
     /// The portal's SQLite database. `serve` creates it, owner-only, if it
-    /// is missing; every other command needs it to exist.
+    /// is missing; every other command but `stripe-cancel-configuration`,
+    /// which does not use it, needs it to exist.
     #[arg(long, value_name = "FILE")]
     pub(crate) db: PathBuf,
     #[command(subcommand)]
@@ -195,6 +196,22 @@ pub(crate) enum Command {
     /// hold. Every command that deletes or overwrites rows does it itself;
     /// run this when one of them says it could not.
     EraseDeleted,
+    /// Make at Stripe the configuration of its customer portal under which
+    /// a subscriber to the introductory offer may cancel, once every
+    /// period they are held to is paid, and print its id for the
+    /// catalogue's `cancel_portal_configuration` (`docs/payments.md`,
+    /// section 2.10). Each run makes another: run it once for each of
+    /// Stripe's modes, with the key `serve` is given in that mode.
+    StripeCancelConfiguration {
+        /// The file holding the restricted key, as `serve --stripe-api-key`
+        /// is given it.
+        #[arg(long, value_name = "FILE")]
+        stripe_api_key: PathBuf,
+        /// The origin browsers use, as `serve --origin` is given it:
+        /// Stripe's page links back to the subscription page there.
+        #[arg(long, value_name = "URL")]
+        origin: String,
+    },
     /// Have the host's translator examine what users wrote to the
     /// operator: find the language of each message that waits, and write
     /// the message in the languages of the pages (`docs/translation.md`).
@@ -234,6 +251,15 @@ pub(crate) struct ServeArgs {
     /// rolled. Only its owner may be able to read it.
     #[arg(long, value_name = "FILE", requires = "payments")]
     pub(crate) stripe_webhook_secret: Option<PathBuf>,
+    /// A file holding the restricted key of Stripe's (`rk_live_...` or
+    /// `rk_test_...`, of the catalogue's mode) that the catalogue's
+    /// introductory offer is sold with: the portal opens checkouts and
+    /// customer portal sessions with it, and reads them back
+    /// (`docs/payments.md`, section 2.10). Given for a catalogue that
+    /// makes the offer, and for no other. Only its owner may be able to
+    /// read it.
+    #[arg(long, value_name = "FILE", requires = "payments")]
+    pub(crate) stripe_api_key: Option<PathBuf>,
     /// A file to write the time to whenever a user writes to the operator,
     /// for a service on the host that watches it to tell the operator
     /// (`docs/notices.md`). It holds the time alone. Its directory must

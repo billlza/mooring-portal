@@ -21,7 +21,9 @@
 //! Once the operator has given it a catalogue, the portal also takes
 //! orders: a bound account orders a plan and is sent to pay on Stripe's
 //! site, Stripe tells the portal what was paid, and Mooring pulls what to
-//! grant. The portal holds no key that could move money (`machines`).
+//! grant. The portal holds no key that could move money (`machines`); for
+//! an introductory offer, it holds one that opens checkouts and customer
+//! portal sessions at Stripe (`introductory`).
 
 mod assets;
 mod brand;
@@ -30,6 +32,7 @@ mod db;
 mod error;
 mod format;
 mod i18n;
+mod introductory;
 mod machines;
 mod pages;
 mod security;
@@ -46,8 +49,8 @@ use axum::routing::{get, post};
 use tokio::net::TcpListener;
 
 pub use config::{
-    ClientIpSource, NewMessageSignal, OriginError, Payments, PublicOrigin, SESSION_TTL_SECS,
-    SecretCount, SignalPathError, WebConfig,
+    ClientIpSource, NewMessageSignal, OriginError, Payments, PaymentsError, PublicOrigin,
+    SESSION_TTL_SECS, SignalPathError, WebConfig,
 };
 pub use state::{AppState, StartupError};
 
@@ -114,9 +117,23 @@ pub fn router(state: AppState) -> Router {
         .route("/operator/payments/approve", post(operator::approve))
         .route("/lang", post(lang::switch));
     if selling {
+        pages = pages.route("/subscription/orders", post(orders::place));
+    }
+    // The introductory offer is paid on a checkout the portal opens, by a
+    // form sent to the order's own page, and managed on a page of Stripe's
+    // that the portal opens too.
+    if state
+        .payments()
+        .is_some_and(|payments| payments.introductory().is_some())
+    {
         pages = pages
-            .route("/subscription/orders", post(orders::place))
-            .route("/subscription/orders/{*id}", get(orders::show));
+            .route(
+                "/subscription/orders/{*id}",
+                get(orders::show).post(orders::checkout),
+            )
+            .route("/subscription/manage", post(subscription::manage));
+    } else if selling {
+        pages = pages.route("/subscription/orders/{*id}", get(orders::show));
     }
     let pages = pages.layer(middleware::from_fn(csrf::ensure_token));
     let files = Router::new()

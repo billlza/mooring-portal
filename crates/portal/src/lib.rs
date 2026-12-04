@@ -3,7 +3,8 @@
 //! the CFM release on offer, what payments need of the operator, and the
 //! Mac rental bookings, in the same database file, while the server runs
 //! or not. `translate` is the host's: a service runs it when a user has
-//! written to the operator.
+//! written to the operator. `stripe-cancel-configuration` makes at Stripe
+//! what the introductory offer needs and the Dashboard cannot make.
 
 mod cli;
 mod error;
@@ -11,6 +12,7 @@ mod operator;
 mod payments;
 mod rentals;
 mod serve;
+mod stripe;
 mod translate;
 
 use std::ffi::OsString;
@@ -131,6 +133,15 @@ fn execute(cli: Cli, clock: &dyn Clock, out: &mut dyn Write) -> Result<(), Comma
         Command::Translate { translator } => {
             with_store(&mut |store| translate::translate(store, clock, &translator, out))
         }
+        Command::StripeCancelConfiguration {
+            stripe_api_key,
+            origin,
+        } => stripe::cancel_configuration(
+            &stripe_api_key,
+            &origin,
+            std::path::Path::new(stripe::CURL),
+            out,
+        ),
     }
 }
 

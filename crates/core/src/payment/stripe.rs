@@ -1,5 +1,7 @@
 //! What Stripe tells the portal: signed events about payments made on the
-//! operator's Payment Links.
+//! operator's Payment Links, and on the checkouts the portal opens for the
+//! introductory offer; and the few calls the portal makes to Stripe for
+//! that offer ([`api`]).
 //!
 //! An event is believed only when it is signed with a secret the portal
 //! shares with Stripe ([`verify`]), and is then read for a handful of
@@ -8,6 +10,7 @@
 //! refuses any other, rather than guess at a shape it was not written
 //! for.
 
+pub mod api;
 mod event;
 mod signature;
 

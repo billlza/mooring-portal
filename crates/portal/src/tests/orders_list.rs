@@ -355,7 +355,8 @@ fn every_reason_to_wait_is_said_in_words() {
     );
     for said in [
         "waits for you: its checkout was completed without a payment\n",
-        "waits for you: it was paid on another payment page than its plan's\n",
+        "waits for you: it was paid on another payment page than its plan's, or, for the \
+         introductory offer, on another checkout than the one the portal opened for it\n",
         "waits for you: its checkout is not the kind its plan asks for: one payment, or a \
          subscription\n",
         "waits for you: it was paid as ordered, but its plan is no longer sold on the terms it \
