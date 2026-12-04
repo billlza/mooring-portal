@@ -179,6 +179,13 @@ install -o root -g root -m 0755 /home/builder/portal/target/release/mooring-port
 - 线上 `/register` 和 `/login` 的邮箱框都是 `type="text"`、`inputmode="email"`，页面上不再有 `type="email"`。线上没有用带空格的地址试注册，免得线上的库里多出一个试的账号；带空格的注册只在本机的合成门户里用浏览器试过：浏览器不拦，注册成功，账户页上是去掉空格后的地址。
 - 旧的二进制留在主机的 `/root/mooring-portal-e6545ff`。启动参数和数据库结构都没变，要换回它，换回二进制、重启就行；换回后，地址里带空格的人又会被浏览器拦下。
 
+2026-12-04 换上了提交 `7326d6f`（运营页的“账号”页写明绑定框要的 Mooring 用户编号从哪里来；运营者当天要求）：
+- 换之前线上跑的是 `0ef20d1`。这次只加了运营页上的一段说明和它的中英文文字，没有新的迁移，也没有改启动参数，数据库仍是第 9 版。
+- 在主机上构建用了 4 分 07 秒，没有警告。门户的日志里，从收到停止信号到重新开始服务 0.16 秒。之后 `quick_check` 是 `ok`。
+- 第 6 节的前三条重新查过，结果和以前一样。公开页面（包括 `/mac`）都是 `200`。没登录时打开 `/operator`、`/operator/accounts`、`/operator/feedback`、`/feedback` 和 `/account`，转到登录页；不带页面令牌请求 `/feedback/unread` 和 `/feedback/messages`，得到 `403`。没签名的 Stripe 通知得到 `400`，不带令牌的拉取得到 `401`。注册和登录的邮箱框仍是普通文本框，首页的场景脚本目录没变。
+- 新的说明只在登录后的运营页上，线上没有看过（没有运营者的密码）；在本机的合成门户里以运营者身份看过。
+- 旧的二进制留在主机的 `/root/mooring-portal-0ef20d1`。启动参数和数据库结构都没变，要换回它，换回二进制、重启就行。
+
 数据库第 7 版（每份 CFM 配置记着自己配置包的生成时间，`import-profile` 要用；分支 `feature/one-account-profile`，2026-11-14 随 `7ea4956` 部署）：
 - 迁移时 `cfm_profiles` 要么是空的，要么每份配置都有绑定、`profile_bundle` 也有时间。否则迁移失败、门户不启动，数据库仍是第 6 版，不受影响。
 - 要撤销第 7 版，先停掉门户，用门户的账号在数据库上执行 `ALTER TABLE cfm_profiles DROP COLUMN generated_at;`，再把 `user_version` 改回 6。只改 `user_version` 不够：第 6 版的程序照样启动，但每次 `import-profiles` 都会因为 `generated_at` 不能为空而失败。这两点 2026-11-14 在按迁移建出的测试库上核对过。
