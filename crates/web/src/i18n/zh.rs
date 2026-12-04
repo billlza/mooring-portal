@@ -442,6 +442,7 @@ pub(super) const STRINGS: Strings = Strings {
         operator_mark: "运营者",
         unbound: "未绑定",
         bind_user: "Mooring 用户编号",
+        bind_hint: "绑定前，请对方在 FaceTime 语音通话里念出账户页上的账号编号，核对和这一行对得上。框里填的是你 Mooring 里这个人的用户编号：mooringctl user add 打印的那 10 位，也就是 Mooring 控制台“用户”页里别名下面那行灰色小字。用户自己看不到这个编号。",
         bind: "绑定",
         unbind: "解绑",
         unbind_warning: "解绑会删除这个账号的订阅记录、CFM 配置和订阅链接，账号本身保留。",

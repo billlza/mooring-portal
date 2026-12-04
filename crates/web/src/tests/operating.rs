@@ -143,6 +143,33 @@ async fn an_address_that_names_no_account_has_no_conversation() {
 }
 
 #[tokio::test]
+async fn the_binding_form_says_where_the_mooring_user_id_comes_from() {
+    // Users never see a Mooring user id, so asking them for one gets
+    // nowhere: the page says it is the operator's to look up.
+    let app = TestApp::new();
+    let (mut op, _) = operator(&app).await;
+    app.signed_up("alice@qq.com").await;
+    let page = op.get(&app, "/operator/accounts").await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert_eq!(page.body.matches("id=\"bind-hint\"").count(), 1);
+    for words in [
+        "mooringctl user add",
+        "别名下面",
+        "用户自己看不到",
+        "账号编号",
+    ] {
+        assert!(page.body.contains(words), "{words}: {}", page.body);
+    }
+    let fields = page.body.matches("<input name=\"user\"").count();
+    assert_eq!(fields, 2, "the operator's account and alice's are unbound");
+    assert_eq!(
+        page.body.matches("aria-describedby=\"bind-hint\"").count(),
+        fields,
+        "every binding field points to the hint"
+    );
+}
+
+#[tokio::test]
 async fn binding_says_what_it_did_or_why_it_did_nothing() {
     let app = TestApp::new();
     let (mut op, op_code) = operator(&app).await;

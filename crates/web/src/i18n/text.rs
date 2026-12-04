@@ -475,6 +475,9 @@ pub(crate) struct OperatorText {
     pub(crate) operator_mark: &'static str,
     pub(crate) unbound: &'static str,
     pub(crate) bind_user: &'static str,
+    /// Where the id to bind comes from: the operator's Mooring, never the
+    /// user, who does not see it.
+    pub(crate) bind_hint: &'static str,
     pub(crate) bind: &'static str,
     pub(crate) unbind: &'static str,
     pub(crate) unbind_warning: &'static str,

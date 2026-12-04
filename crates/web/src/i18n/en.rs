@@ -458,6 +458,7 @@ pub(super) const STRINGS: Strings = Strings {
         operator_mark: "Operator",
         unbound: "Unbound",
         bind_user: "Mooring user id",
+        bind_hint: "Before binding, have the person read out the account code on their account page on a FaceTime audio call, and match it with this row. The box takes this person's user id in your Mooring: the 10 characters mooringctl user add printed, which is also the grey line under the alias on the Users page of the Mooring console. Users never see this id.",
         bind: "Bind",
         unbind: "Unbind",
         unbind_warning: "Unbinding deletes the account's subscription record, CFM profile and subscription link; the account itself stays.",
