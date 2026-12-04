@@ -186,6 +186,15 @@ install -o root -g root -m 0755 /home/builder/portal/target/release/mooring-port
 - 新的说明只在登录后的运营页上，线上没有看过（没有运营者的密码）；在本机的合成门户里以运营者身份看过。
 - 旧的二进制留在主机的 `/root/mooring-portal-0ef20d1`。启动参数和数据库结构都没变，要换回它，换回二进制、重启就行。
 
+同一天又换上了首次订阅优惠的代码（`docs/payments.md` 第 2.10 节；运营者当天要求做好后上线，并在当天回复"部署并推送"）。线上现在跑的是提交 `f72dd8b` 的构建：
+- 换之前线上跑的是 `7326d6f`，数据库是第 9 版，只有一张没付款的流量包订单，没有订阅。前面还有一个提交 `d372891`：`pin-project-lite` 0.2.17 被 crates.io 撤回，换成 0.2.19。
+- 16:59 UTC 先换上的是这份代码最初的提交。在主机上构建用了 4 分 06 秒，没有警告。门户的日志里，从收到停止信号到重新开始服务 0.14 秒。新版本把数据库迁到第 10 版（下面"数据库第 10 版"）；迁移后 `quick_check` 是 `ok`，`foreign_key_check` 没有输出，`checkouts` 表是空的。
+- 随后推送这个分支时，GitHub 的推送保护拒收了整个推送：门户测试里编的一个线上受限密钥（`rk_live_` 后面 26 个字符）被当成了真的 Stripe 密钥，同一推送里前缀后面 23 个字符的编造密钥没有被拦。运营者当天选择改写提交、重新部署：测试里编的密钥凡是前缀后面超过 23 个字符的都缩短了，提交改写成 `f72dd8b`。它和最初的提交只差 `crates/portal/src/tests/stripe.rs` 这一个测试文件；最初的提交没有推送。
+- `f72dd8b` 在主机上构建用了 4 分 03 秒，没有警告；构建出的二进制和 16:59 换上的那份逐字节相同（sha256 一样），程序本身没有变。仍按运营者的选择在 17:45 UTC 换上，门户的日志里，从收到停止信号到重新开始服务 0.12 秒；之后数据库仍是第 10 版，`quick_check` 是 `ok`，`foreign_key_check` 没有输出，`checkouts` 表仍是空的。
+- 启动参数没改，套餐文件里也没有 `introductory`，所以优惠还没有开卖：`/plans` 上没有它，`/subscription/manage` 是 `404`。要开卖，按 `docs/payments.md` 第 3.1 节和下面第 7 节"首次订阅优惠"做。
+- 第 6 节的前三条在两次换上后都查过，结果和以前一样，只是内容安全策略的 `form-action` 多了 `https://checkout.stripe.com https://billing.stripe.com`。公开页面（`/`、`/plans`、`/mac`、`/download`、`/help`、`/login`、`/register`）都是 `200`。没登录时打开 `/operator`、`/operator/accounts`、`/operator/feedback`、`/feedback`、`/account` 和 `/subscription`，转到登录页；不带页面令牌请求 `/feedback/unread` 和 `/feedback/messages`，得到 `403`。没签名的 Stripe 通知得到 `400`，不带令牌的拉取得到 `401`。首页的场景脚本目录没变。
+- 旧的二进制留在主机的 `/root/mooring-portal-7326d6f`。它不认第 10 版的数据库，要换回它，先停掉门户，按下面"数据库第 10 版"撤销迁移，再换回二进制、启动。
+
 数据库第 7 版（每份 CFM 配置记着自己配置包的生成时间，`import-profile` 要用；分支 `feature/one-account-profile`，2026-11-14 随 `7ea4956` 部署）：
 - 迁移时 `cfm_profiles` 要么是空的，要么每份配置都有绑定、`profile_bundle` 也有时间。否则迁移失败、门户不启动，数据库仍是第 6 版，不受影响。
 - 要撤销第 7 版，先停掉门户，用门户的账号在数据库上执行 `ALTER TABLE cfm_profiles DROP COLUMN generated_at;`，再把 `user_version` 改回 6。只改 `user_version` 不够：第 6 版的程序照样启动，但每次 `import-profiles` 都会因为 `generated_at` 不能为空而失败。这两点 2026-11-14 在按迁移建出的测试库上核对过。
@@ -379,7 +388,7 @@ systemctl restart caddy
 
 另外，80 端口的请求以 `308` 转到 HTTPS；首页经 IPv4 和 IPv6 都打得开。
 
-数据库第 10 版（首次订阅优惠，`docs/payments.md` 第 2.10 节；运营者 2026-12-04 要求，还没有部署）：
+数据库第 10 版（首次订阅优惠，`docs/payments.md` 第 2.10 节；运营者 2026-12-04 要求，同日部署，见上面同一天换上首次订阅优惠代码的那段）：
 - 迁移给 `orders` 加两列（`renewal_amount`、`periods`，只有首次订阅优惠的订单有值），新建 `checkouts` 表（门户为每张这样的订单最后开的结账页编号），不改已有的行，线上的数据不会让它失败。
 - 部署这一版本身不卖首次订阅优惠：要等运营者在 Stripe 做好第 3.1 节的几步、套餐文件加上 `introductory`、启动参数加上 `--stripe-api-key`（第 7 节）。不加的话，门户和第 9 版的程序一样。
 - 要撤销第 10 版，先停掉门户，用门户的账号在数据库上执行 `DROP TABLE checkouts; ALTER TABLE orders DROP COLUMN periods; ALTER TABLE orders DROP COLUMN renewal_amount; PRAGMA user_version = 9;`。执行后的结构和第 9 版完全相同（`crates/store/src/tests/introductory.rs` 里有测试）；要接着往回撤，先做这一步，再做上面第 9 版那一步（也有测试）。已经有人买了首次订阅优惠时不要撤：旧程序不认得它的续期价，之后每次续费都会进"需要运营者核对"。
