@@ -195,6 +195,23 @@ install -o root -g root -m 0755 /home/builder/portal/target/release/mooring-port
 - 第 6 节的前三条在两次换上后都查过，结果和以前一样，只是内容安全策略的 `form-action` 多了 `https://checkout.stripe.com https://billing.stripe.com`。公开页面（`/`、`/plans`、`/mac`、`/download`、`/help`、`/login`、`/register`）都是 `200`。没登录时打开 `/operator`、`/operator/accounts`、`/operator/feedback`、`/feedback`、`/account` 和 `/subscription`，转到登录页；不带页面令牌请求 `/feedback/unread` 和 `/feedback/messages`，得到 `403`。没签名的 Stripe 通知得到 `400`，不带令牌的拉取得到 `401`。首页的场景脚本目录没变。
 - 旧的二进制留在主机的 `/root/mooring-portal-7326d6f`。它不认第 10 版的数据库，要换回它，先停掉门户，按下面"数据库第 10 版"撤销迁移，再换回二进制、启动。
 
+2026-12-05 03:01 UTC 起开卖首次订阅优惠。运营者 12-04 要求做好后上线；当天回复"现在做"后，一起在 Stripe 做了 `docs/payments.md` 第 3.1 节的几步；12-05 回复"开卖"后换上套餐文件和启动参数。程序没换，仍是 `f72dd8b` 的构建：
+- Stripe 正式模式里做好了第 3.1 节的第 1 到 5 步：
+  - 价格：£13.50，每 30 天；
+  - 优惠券：`FIRST-550`，减 £5.50，只减一次；
+  - 客户门户的默认配置：关掉取消订阅和改订阅；
+  - 受限密钥：只有 Checkout Sessions 和 Customer Portal 两项写权限；
+  - 允许取消的配置：用 `stripe-cancel-configuration` 建，Stripe 接受了这把密钥。
+
+  各项的编号只写在主机的套餐文件里。
+- 建受限密钥时，Stripe 发邮件，让人点链接验证身份。链接只在登录管理平台的同一个浏览器里有效，而且只认最新的一封。在一个桌面应用的内嵌浏览器里建，点邮件里的链接（它在别的浏览器打开），或者把链接贴进内嵌浏览器，验证都失败。Stripe 的失败页说要用同一个浏览器和设备、最新的链接，不要用应用内浏览器。改在运营者平时用的浏览器（也是点邮件链接时打开的那个）里登录、建密钥，一次就过。以后换密钥，也在平时用的浏览器里做（第 3.1 节第 4 步）。
+- 密钥在 `/etc/mooring-portal/stripe-api-key`：属主是门户的账号，`0600`，只有一行，末尾没有换行。
+- 开卖前，用临时数据库、本机另一个端口试启动过新的套餐文件：门户启动了（`selling=true`），`/plans` 列出优惠和 £8.00、£13.50、£156.50。试完停掉，删掉了临时目录。线上数据库是第 10 版，没有还会续费的 Payment Link 订阅，也没有结账记录，启动检查能过。
+- 套餐文件加上了 `introductory`，`manage_subscription_url` 改成 `null`，原有的三个套餐不变。`50-live-payments.conf` 的 `ExecStart` 末尾加上了 `--stripe-api-key /etc/mooring-portal/stripe-api-key`，别的参数不动。门户的日志里，从收到停止信号到重新开始服务 0.16 秒，`selling=true`，重启后没有警告。
+- 第 6 节的前三条和公开页面重新查过，结果和前一天一样。`/plans` 列出首次订阅优惠和 £8.00、£13.50、£156.50，不再显示客户门户的共享登录链接。没登录时向 `/subscription/manage` 发 POST，得到 `400`（前一天没开卖时是 `404`）。数据库仍是第 10 版，`quick_check` 是 `ok`，`foreign_key_check` 没有输出，`checkouts` 表是空的。
+- 开卖时还没有人付过。整套流程没有在 Stripe 测试模式里跑过（第 3.1 节建议先跑），第一笔真实付款就是验收：要看到第 3.1 节验收表的前几行。
+- 原来的套餐文件和 `50-live-payments.conf` 留在主机的 `/root/catalogue-live.json.before-intro` 和 `/root/50-live-payments.conf.before-intro`。要停卖，把这两个文件放回原处，再 `systemctl daemon-reload`、`systemctl restart mooring-portal`。停卖后，门户不再能替订阅者开 Stripe 的客户门户（没开卖时 `/subscription/manage` 是 `404`）。所以已经有人买了之后，停卖前先想好他们怎么换卡、付满后怎么取消。
+
 数据库第 7 版（每份 CFM 配置记着自己配置包的生成时间，`import-profile` 要用；分支 `feature/one-account-profile`，2026-11-14 随 `7ea4956` 部署）：
 - 迁移时 `cfm_profiles` 要么是空的，要么每份配置都有绑定、`profile_bundle` 也有时间。否则迁移失败、门户不启动，数据库仍是第 6 版，不受影响。
 - 要撤销第 7 版，先停掉门户，用门户的账号在数据库上执行 `ALTER TABLE cfm_profiles DROP COLUMN generated_at;`，再把 `user_version` 改回 6。只改 `user_version` 不够：第 6 版的程序照样启动，但每次 `import-profiles` 都会因为 `generated_at` 不能为空而失败。这两点 2026-11-14 在按迁移建出的测试库上核对过。

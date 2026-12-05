@@ -216,6 +216,8 @@ Stripe 的测试模式和正式模式是两套互不相通的账。给 Mooring �
    install -o mooring-portal -g mooring-portal -m 0600 stripe-api-key /etc/mooring-portal/stripe-api-key
    ```
 
+   建密钥时，Stripe 会发邮件让你点链接验证身份。这个链接要在登录 Stripe 管理平台的同一个浏览器里打开，而且只认最新的一封。应用里的内嵌浏览器过不了，要在平时用的浏览器里建（2026-12-05：在一个桌面应用的内嵌浏览器里试过，失败；在平时用的浏览器里一次就过，`docs/deploy.md` 当天的记录）。
+
    文件里只有这一行密钥。不要把它贴进聊天或仓库。`sk_` 开头的密钥门户拒绝：那种能收款、退款。密钥的模式必须和套餐文件的 `livemode` 一样，否则门户拒绝启动。
 5. **允许取消的配置**：在主机上以门户的账号运行一次 `stripe-cancel-configuration`（第 5 节），把打印出的 `bpc_…` 写进套餐文件的 `cancel_portal_configuration`。这种配置只能用接口建，Stripe 后台建不了；每运行一次就多建一份，多建的不影响什么。
 6. **套餐文件**：加上 `introductory` 一段，`manage_subscription_url` 改成 `null`，去掉 `month_auto` 套餐（第 4 节）。
