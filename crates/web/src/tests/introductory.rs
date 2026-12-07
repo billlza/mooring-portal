@@ -249,7 +249,7 @@ async fn an_order_of_the_offer_is_paid_on_a_checkout_opened_for_it_alone() {
             .unwrap_or_else(|| panic!("{name}"))
     };
     assert_eq!(field("client_reference_id"), order);
-    assert_eq!(field("payment_method_types[0]"), "card");
+    assert_eq!(field("allowed_payment_method_types[0]"), "card");
     assert_eq!(field("line_items[0][price]"), "price_1SynthIntro");
     assert_eq!(field("discounts[0][coupon]"), "SynthFirst550");
     let back = format!("{ORIGIN_URL}/subscription/orders/{order}");

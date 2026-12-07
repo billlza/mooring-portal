@@ -99,7 +99,7 @@ fn a_checkout_is_a_subscription_at_the_price_less_the_coupon_once() {
     };
     for (name, value) in [
         ("mode", "subscription"),
-        ("payment_method_types[0]", "card"),
+        ("allowed_payment_method_types[0]", "card"),
         ("line_items[0][price]", "price_1Synth"),
         ("line_items[0][quantity]", "1"),
         ("discounts[0][coupon]", "FIRST-8"),
