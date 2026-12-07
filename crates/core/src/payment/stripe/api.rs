@@ -272,7 +272,7 @@ impl CheckoutRequest<'_> {
                 ("mode", "subscription".to_owned()),
                 // Only a card pays at once: a method that settles later
                 // could leave a checkout complete and its order unpaid.
-                ("payment_method_types[0]", "card".to_owned()),
+                ("allowed_payment_method_types[0]", "card".to_owned()),
                 ("line_items[0][price]", self.offer.price.to_string()),
                 ("line_items[0][quantity]", "1".to_owned()),
                 ("discounts[0][coupon]", self.offer.coupon.clone()),
