@@ -38,6 +38,10 @@ pub struct Order {
     pub user: MooringUserId,
     /// What it is for.
     pub terms: OrderTerms,
+    /// Amount actually reported by Stripe, in minor currency units when available.
+    pub received_amount: Option<u64>,
+    /// Currency reported for the payment. Older records may have neither field.
+    pub received_currency: Option<Currency>,
     /// When it was placed; for a renewal, when it was paid.
     pub created_at: UnixTime,
     /// When its payment was made.
@@ -58,8 +62,10 @@ pub struct Order {
 /// Where an order stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Progress {
-    /// Not paid.
+    /// The current unpaid order.
     Pending,
+    /// An unpaid order that was replaced. Its reference can still receive a late payment.
+    Superseded,
     /// Paid; its card is not yet checked against the ban list.
     Checking,
     /// Paid and passed: in the journal for Mooring to grant.
@@ -77,13 +83,17 @@ pub enum Progress {
 /// A subscription of an account that Stripe may charge again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AutoRenewal {
+    /// The account's originating order, used to manage exactly this subscription.
+    pub order: OrderId,
     /// The plan it renews.
     pub plan: PlanId,
-    /// Whether it will be charged again: never [`Renewal::Ended`].
+    /// The last known billing state, including ended subscriptions in billing history.
     pub state: Renewal,
     /// For the introductory offer, how far its subscriber is through the
     /// periods they are held to.
     pub held: Option<Held>,
+    /// The portal opened the checkout recorded on this subscription.
+    pub portal_checkout: bool,
 }
 
 /// Why an order was not placed.
@@ -135,7 +145,7 @@ pub(crate) const ORDER_COLUMNS: &str =
      (SELECT e.seq FROM entitlements e WHERE e.order_id = o.id AND e.kind = 'grant'),
      COALESCE((SELECT pulled_through FROM pull_access WHERE id = 1), 0),
      COALESCE(p.refunded_amount, 0), COALESCE(p.refunded_in_full, 0),
-     p.disputed_amount IS NOT NULL";
+     p.disputed_amount IS NOT NULL, o.superseded, o.received_amount, o.received_currency";
 /// The join [`ORDER_COLUMNS`] reads from.
 pub(crate) const ORDER_TABLES: &str =
     "orders o LEFT JOIN stripe_payments p ON p.payment_intent = o.payment_intent";
@@ -143,7 +153,7 @@ pub(crate) const ORDER_TABLES: &str =
 const AFTER_TERMS: usize = 2 + TERMS_WIDTH;
 /// How many columns [`ORDER_COLUMNS`] names: what follows them in a query
 /// starts here.
-pub(crate) const ORDER_WIDTH: usize = AFTER_TERMS + 10;
+pub(crate) const ORDER_WIDTH: usize = AFTER_TERMS + 13;
 
 /// Whether `orders o`, joined as [`ORDER_TABLES`], has money in the air:
 /// it is paid and neither in the journal nor returned (refunded in full,
@@ -192,6 +202,9 @@ pub(crate) struct OrderRow {
     refunded: i64,
     refunded_in_full: bool,
     disputed: bool,
+    superseded: bool,
+    received_amount: Option<i64>,
+    received_currency: Option<String>,
 }
 
 /// An order's terms as SQLite gives them.
@@ -223,6 +236,9 @@ pub(crate) fn order_row(row: &Row<'_>) -> rusqlite::Result<OrderRow> {
         refunded: row.get(AFTER_TERMS + 7)?,
         refunded_in_full: row.get(AFTER_TERMS + 8)?,
         disputed: row.get(AFTER_TERMS + 9)?,
+        superseded: row.get(AFTER_TERMS + 10)?,
+        received_amount: row.get(AFTER_TERMS + 11)?,
+        received_currency: row.get(AFTER_TERMS + 12)?,
     })
 }
 
@@ -284,6 +300,7 @@ impl OrderRow {
     /// The order, checked.
     pub(crate) fn checked(self) -> Result<Order, StoreError> {
         let progress = match (self.state.as_str(), self.review_reason.as_deref()) {
+            ("pending", None) if self.superseded => Progress::Superseded,
             ("pending", None) => Progress::Pending,
             ("paid", None) => match self.granted {
                 Some(seq) => Progress::Granted {
@@ -302,6 +319,17 @@ impl OrderRow {
             id: order_from_sql(&self.id)?,
             user: user_from_sql(&self.user)?,
             terms: self.terms.checked()?,
+            received_amount: self
+                .received_amount
+                .map(|v| count_from_sql(v, "received amount"))
+                .transpose()?,
+            received_currency: self
+                .received_currency
+                .as_deref()
+                .map(|v| {
+                    Currency::parse(v).ok_or_else(|| corrupt("received currency", v.to_owned()))
+                })
+                .transpose()?,
             created_at: time_from_sql(self.created_at, "order's time")?,
             paid_at: self
                 .paid_at
@@ -372,7 +400,7 @@ impl Store {
     /// session whose token has `session`, and gives its id: `fresh`, or
     /// that of the account's unpaid order for the same plan if it stands
     /// on the same terms for the same Mooring user. An unpaid order on
-    /// other terms is replaced.
+    /// other terms stays in the history, closed for new checkouts.
     pub fn place_order(
         &mut self,
         session: &TokenDigest,
@@ -406,7 +434,7 @@ impl Store {
             .query_row(
                 &format!(
                     "SELECT id, mooring_user, {TERMS}
-                     FROM orders WHERE account_id = ?1 AND plan = ?2 AND state = 'pending'"
+                     FROM orders WHERE account_id = ?1 AND plan = ?2 AND state = 'pending' AND superseded = 0"
                 ),
                 params![account.0, terms.plan.as_str()],
                 |row| {
@@ -422,7 +450,7 @@ impl Store {
             if placed_for == user && placed_on.checked()? == *terms {
                 return Ok(order_from_sql(&id)?);
             }
-            tx.execute("DELETE FROM orders WHERE id = ?1", [&id])?;
+            tx.execute("UPDATE orders SET superseded = 1 WHERE id = ?1", [&id])?;
         }
         let columns = terms_to_sql(terms)?;
         tx.execute(
@@ -482,25 +510,45 @@ impl Store {
     /// The subscriptions of `account` that Stripe may charge again, oldest
     /// first.
     pub fn renewals_of(&self, account: AccountId) -> Result<Vec<AutoRenewal>, StoreError> {
-        let rows: Vec<(String, String, String, TermsRow)> = self
+        self.account_subscriptions(account, false)
+    }
+
+    /// The account's billing history, independent of its current service binding.
+    pub fn billing_subscriptions(
+        &self,
+        account: AccountId,
+    ) -> Result<Vec<AutoRenewal>, StoreError> {
+        self.account_subscriptions(account, true)
+    }
+
+    fn account_subscriptions(
+        &self,
+        account: AccountId,
+        include_ended: bool,
+    ) -> Result<Vec<AutoRenewal>, StoreError> {
+        let rows: Vec<(String, String, String, bool, TermsRow)> = self
             .conn
             .prepare(&format!(
-                "SELECT o.plan, COALESCE(s.state, 'active'), o.subscription, {}
+                "SELECT o.id, COALESCE(s.state, 'active'), o.subscription,
+                        EXISTS(SELECT 1 FROM checkouts c WHERE c.order_id=o.id AND c.session=o.session), {}
                  FROM {RENEWAL_TABLES}
-                 WHERE o.account_id = ?1 AND o.renewal_of IS NULL AND {RENEWS}
+                 WHERE o.account_id = ?1 AND o.renewal_of IS NULL AND o.subscription IS NOT NULL
+                   AND (?2 OR {RENEWS})
                  ORDER BY o.created_at, o.id",
                 qualified_terms("o")
             ))?
-            .query_map([account.0], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, terms_row(row, 3)?))
+            .query_map(params![account.0, include_ended], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, terms_row(row, 4)?))
             })?
             .collect::<Result<_, _>>()?;
         rows.into_iter()
-            .map(|(plan, state, subscription, terms)| {
-                let commitment = terms.checked()?.commitment();
+            .map(|(id, state, subscription, portal_checkout, terms)| {
+                let terms = terms.checked()?;
+                let commitment = terms.commitment();
                 Ok(AutoRenewal {
-                    plan: PlanId::parse(&plan)
-                        .ok_or_else(|| corrupt("order's plan", format!("{plan:?}")))?,
+                    order: order_from_sql(&id)?,
+                    plan: terms.plan,
+                    portal_checkout,
                     state: renewal_from_sql(&state)?,
                     held: commitment
                         .map(|commitment| held(&self.conn, &subscription, commitment))

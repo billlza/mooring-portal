@@ -74,9 +74,7 @@ impl OrderId {
         Self(symbols)
     }
 
-    /// Reads an id exactly as [`fmt::Display`] writes one. Unlike an
-    /// account code, nobody types an order id, so no other spelling is
-    /// accepted.
+    /// Reads the canonical order reference exactly as [`fmt::Display`] writes it.
     pub fn parse(text: &str) -> Result<Self, OrderIdError> {
         let symbols: [u8; SYMBOLS] = text.as_bytes().try_into().map_err(|_| OrderIdError)?;
         if symbols.iter().all(|symbol| ALPHABET.contains(symbol)) {

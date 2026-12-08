@@ -10,8 +10,8 @@
 {% match view %}
 {% when SubscriptionView::Unbound %}
   <section class="panel empty">
-    <h2>{{ chrome.t.subscription.none_title }}</h2>
-    <p class="muted">{{ chrome.t.subscription.none_body }}</p>
+    {% if billing.is_some() %}<h2>{{ chrome.t.pay.unbound_service }}</h2>{% else %}<h2>{{ chrome.t.subscription.none_title }}</h2>{% endif %}
+    {% if billing.is_some() %}<p class="muted">{{ chrome.t.pay.unbound_billing }}</p>{% else %}<p class="muted">{{ chrome.t.subscription.none_body }}</p>{% endif %}
     <p><a class="button ghost" href="/account">{{ chrome.t.account.tab_account }}</a></p>
   </section>
 {% when SubscriptionView::Awaiting { message } %}
@@ -103,6 +103,9 @@
     <p><a class="button ghost" href="/subscription/profile.json" download>{{ chrome.t.cfm.download }}</a></p>
     {% endmatch %}
   </section>
+{% endif %}
+{% if let Some(billing) = billing %}
+  {% include "billing.html" %}
 {% endif %}
 {% if let Some(shop) = shop %}
   {% include "shop.html" %}

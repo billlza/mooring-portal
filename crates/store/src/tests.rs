@@ -62,6 +62,9 @@ fn new_file(dir: &tempfile::TempDir) -> std::path::PathBuf {
     path
 }
 
+/// The same guarded downgrade used in the release rehearsal.
+const ROLLBACK_TO_10: &str = include_str!("../../../docs/rollback-order-history.sql");
+
 /// Every table, index and trigger of the database at `path`, as SQLite
 /// keeps their definitions.
 fn schema(path: &std::path::Path) -> Vec<(String, String, Option<String>)> {

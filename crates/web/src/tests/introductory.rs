@@ -567,7 +567,8 @@ async fn renewed(app: &TestApp, n: u32) {
 #[tokio::test]
 async fn a_subscriber_may_cancel_only_once_every_period_is_paid() {
     let (app, stripe) = offering();
-    let (mut browser, order) = ordered(&app).await;
+    let (mut browser, code) = app.customer("alice@qq.com", "pilotusera").await;
+    let order = browser.order(&app, "first-12").await;
     stripe.answers(holding());
     stripe.answers(checkout("cs_test_intro1", "open", NOW + 3_600));
     browser
@@ -575,6 +576,17 @@ async fn a_subscriber_may_cancel_only_once_every_period_is_paid() {
         .await;
     stripe.taken();
     begun(&app, &order, "cs_test_intro1").await;
+    app.store(move |s| s.unbind(&code)).await.unwrap();
+    let (mut other, _) = app.customer("other@example.org", "pilotusera").await;
+    let refused = other
+        .post(&app, "/subscription/manage", &[("order", &order)])
+        .await;
+    assert_eq!(refused.location(), "/subscription");
+    assert!(stripe.taken().is_empty());
+    assert_eq!(
+        other.order_page(&app, &order).await.status,
+        StatusCode::NOT_FOUND
+    );
     let paid = browser.order_page(&app, &order).await;
     assert!(paid.body.contains("首次订阅优惠"));
     assert!(paid.body.contains("£8.00"));
@@ -582,6 +594,7 @@ async fn a_subscriber_may_cancel_only_once_every_period_is_paid() {
     assert!(shop.body.contains("首次订阅优惠：共 12 期，已付 1 期。"));
     assert!(shop.body.contains("action=\"/subscription/manage\""));
     assert!(shop.body.contains("在 Stripe 换卡或查看账单"));
+    assert!(!shop.body.contains("/subscription/profile.json"));
     // The offer is had: it is not shown again.
     assert!(!shop.body.contains("value=\"first-12\""));
     // While they are held, the default configuration is read first.
@@ -595,7 +608,9 @@ async fn a_subscriber_may_cancel_only_once_every_period_is_paid() {
         ));
     };
     opened(&stripe, true);
-    let managing = browser.post(&app, "/subscription/manage", &[]).await;
+    let managing = browser
+        .post(&app, "/subscription/manage", &[("order", &order)])
+        .await;
     assert_eq!(
         managing.location(),
         "https://billing.stripe.com/p/session/test_Synth"

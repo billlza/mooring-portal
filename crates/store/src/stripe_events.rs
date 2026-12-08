@@ -23,7 +23,7 @@ use portal_core::payment::stripe::{
     BillingReason, CardUsed, Charge, CheckoutSession, Dispute, Event, EventKind, Invoice,
     InvoicePayment, PaymentStatus, Refunded, SubscriptionChange,
 };
-use portal_core::payment::{CardVerdict, Currency, OrderId, OrderTerms};
+use portal_core::payment::{CardVerdict, Currency, OrderId, OrderTerms, ReviewReason};
 use portal_core::time::UnixTime;
 use rusqlite::{OptionalExtension as _, Transaction, TransactionBehavior, params};
 
@@ -156,7 +156,7 @@ fn completed(
             .query_row(
                 &format!(
                     "SELECT state, {TERMS},
-                            (SELECT session FROM checkouts WHERE order_id = orders.id)
+                            (SELECT session FROM checkouts WHERE order_id = orders.id), superseded
                      FROM orders WHERE id = ?1"
                 ),
                 [order.as_str()],
@@ -165,6 +165,7 @@ fn completed(
                         row.get::<_, String>(0)?,
                         terms_row(row, 1)?,
                         row.get::<_, Option<String>>(1 + TERMS_WIDTH)?,
+                        row.get::<_, bool>(2 + TERMS_WIDTH)?,
                     ))
                 },
             )
@@ -172,15 +173,16 @@ fn completed(
             .map(|found| (order, found)),
         None => None,
     };
+    let amount = checkout
+        .amount_total
+        .map(|amount| count_to_sql(amount, "paid amount"))
+        .transpose()?;
+    let currency = checkout.currency.map(|currency| currency.as_str());
     let stray = |reason: StrayReason| -> Result<(), StoreError> {
-        let amount = checkout
-            .amount_total
-            .map(|amount| count_to_sql(amount, "paid amount"))
-            .transpose()?;
         tx.execute(
             "INSERT INTO stray_payments (noticed_at, made_at, reason, session, invoice,
-                 payment_intent, subscription, amount, currency)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 payment_intent, subscription, amount, currency, order_reference)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 time_to_sql(now),
                 time_to_sql(made),
@@ -190,22 +192,28 @@ fn completed(
                 checkout.payment_intent.as_ref().map(|id| id.as_str()),
                 checkout.subscription.as_ref().map(|id| id.as_str()),
                 amount,
-                checkout.currency.map(|currency| currency.as_str()),
+                currency,
+                checkout.order.as_ref().map(OrderId::as_str),
             ],
         )?;
         Ok(())
     };
     match named {
         None => stray(StrayReason::NoOrder),
-        Some((order, (state, terms, opened))) if state == "pending" => {
+        Some((order, (state, terms, opened, superseded))) if state == "pending" => {
             let terms = terms.checked()?;
             let opened = opened.as_deref().map(stripe_id_from_sql).transpose()?;
-            let verdict = terms
-                .accepts(checkout, opened.as_ref())
-                .and_then(|()| terms.still_sold(on_sale));
+            let verdict = terms.accepts(checkout, opened.as_ref()).and_then(|()| {
+                if superseded {
+                    Err(ReviewReason::Terms)
+                } else {
+                    terms.still_sold(on_sale)
+                }
+            });
             tx.execute(
                 "UPDATE orders SET state = ?2, review_reason = ?3, paid_at = ?4, session = ?5,
-                     payment_intent = ?6, invoice = ?7, subscription = ?8
+                     payment_intent = ?6, invoice = ?7, subscription = ?8,
+                     received_amount = ?9, received_currency = ?10
                  WHERE id = ?1",
                 params![
                     order.as_str(),
@@ -216,6 +224,8 @@ fn completed(
                     checkout.payment_intent.as_ref().map(|id| id.as_str()),
                     checkout.invoice.as_ref().map(|id| id.as_str()),
                     checkout.subscription.as_ref().map(|id| id.as_str()),
+                    amount,
+                    currency,
                 ],
             )?;
             match &checkout.subscription {
@@ -267,7 +277,10 @@ fn renew(tx: &Transaction<'_>, invoice: &Invoice, made: UnixTime) -> Result<bool
     let began = tx
         .query_row(
             &format!(
-                "SELECT id, account_id, mooring_user, {TERMS}
+                "SELECT id, account_id, mooring_user, {TERMS},
+                        (superseded = 1 OR (state = 'review' AND review_reason = 'terms'))
+                        AND NOT EXISTS (SELECT 1 FROM entitlements e
+                                        WHERE e.order_id = orders.id AND e.kind = 'grant')
                  FROM orders WHERE subscription = ?1 AND renewal_of IS NULL
                  ORDER BY created_at, id LIMIT 1"
             ),
@@ -278,15 +291,22 @@ fn renew(tx: &Transaction<'_>, invoice: &Invoice, made: UnixTime) -> Result<bool
                     row.get::<_, i64>(1)?,
                     row.get::<_, String>(2)?,
                     terms_row(row, 3)?,
+                    row.get::<_, bool>(3 + TERMS_WIDTH)?,
                 ))
             },
         )
         .optional()?;
-    let Some((first, account, user, terms)) = began else {
+    let Some((first, account, user, terms, first_held)) = began else {
         return Ok(false);
     };
     let terms = terms.checked()?;
-    let verdict = terms.accepts_renewal(invoice);
+    let verdict = terms.accepts_renewal(invoice).and({
+        if first_held {
+            Err(ReviewReason::Terms)
+        } else {
+            Ok(())
+        }
+    });
     // A renewal is on the same terms, at what a renewal costs: for the
     // introductory offer, not the first period's price.
     let renewed = terms.renewed();
@@ -294,9 +314,9 @@ fn renew(tx: &Transaction<'_>, invoice: &Invoice, made: UnixTime) -> Result<bool
     tx.execute(
         &format!(
             "INSERT INTO orders (id, account_id, mooring_user, {TERMS}, created_at, state,
-                 review_reason, paid_at, invoice, subscription, renewal_of)
+                 review_reason, paid_at, invoice, subscription, renewal_of, received_amount, received_currency)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?13,
-                     ?16, ?17, ?18)"
+                     ?16, ?17, ?18, ?19, ?20)"
         ),
         params![
             OrderId::for_renewal(&invoice.id).as_str(),
@@ -317,6 +337,8 @@ fn renew(tx: &Transaction<'_>, invoice: &Invoice, made: UnixTime) -> Result<bool
             invoice.id.as_str(),
             invoice.subscription.as_str(),
             first,
+            count_to_sql(invoice.amount_paid, "invoice payment")?,
+            invoice.currency.map(|c| c.as_str()),
         ],
     )?;
     Ok(true)

@@ -120,6 +120,8 @@ fn a_renewal_makes_an_order_like_the_first_and_is_granted_the_same_way() {
             terms: auto(),
             created_at: at(NOW + MONTH),
             paid_at: Some(at(NOW + MONTH)),
+            received_amount: Some(750),
+            received_currency: Some(gbp()),
             progress: Progress::Checking,
             refunded: 0,
             refunded_in_full: false,
@@ -263,6 +265,8 @@ fn a_renewal_told_of_before_its_subscriptions_checkout_is_the_orders_once_that_c
             terms: auto(),
             created_at: at(NOW + MONTH),
             paid_at: Some(at(NOW + MONTH)),
+            received_amount: Some(750),
+            received_currency: Some(gbp()),
             progress: WAITING,
             refunded: 0,
             refunded_in_full: false,
@@ -549,4 +553,36 @@ fn were_two_invoices_paid_by_one_payment_the_second_order_would_wait_without_it(
         )
         .unwrap();
     assert_eq!(paid_by, "pi_1");
+}
+
+#[test]
+fn a_cycle_invoice_cannot_bypass_review_of_a_replaced_first_order() {
+    for invoice_first in [false, true] {
+        let mut store = shop();
+        let account = customer(&mut store, "payer@example.org", 1, "pilotusera");
+        let original = place(&mut store, 1, &auto(), 1);
+        let mut changed = auto();
+        changed.days += 1;
+        let fresh = place(&mut store, 1, &changed, 2);
+        let first = beginning(original);
+        let cycle = renewing();
+        if invoice_first {
+            record_all(&mut store, &cycle);
+            record_all(&mut store, &first);
+        } else {
+            record_all(&mut store, &first);
+            record_all(&mut store, &cycle);
+        }
+        let held = Progress::Review(ReviewReason::Terms);
+        let invoice = OrderId::for_renewal(&sid("in_2"));
+        assert_eq!(progress(&store, &account, original), held);
+        assert_eq!(progress(&store, &account, invoice), held);
+        assert_eq!(
+            order_of(&store, &account, invoice).received_amount,
+            Some(750)
+        );
+        assert_eq!(progress(&store, &account, fresh), Progress::Pending);
+        assert!(store.stray_payments().unwrap().is_empty());
+        assert!(entries(&store).is_empty());
+    }
 }

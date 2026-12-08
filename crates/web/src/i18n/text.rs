@@ -296,6 +296,7 @@ pub(crate) struct PayText {
     pub(crate) manage_hint: &'static str,
     /// Why a renewing plan cannot be ordered now.
     pub(crate) auto_blocked: &'static str,
+    pub(crate) find_order: &'static str,
     pub(crate) orders_title: &'static str,
     pub(crate) order_view: &'static str,
     pub(crate) order_title: &'static str,
@@ -310,6 +311,15 @@ pub(crate) struct PayText {
     /// The order's terms are no longer the catalogue's.
     pub(crate) pay_stale: &'static str,
     pub(crate) renewal_note: &'static str,
+    pub(crate) state_superseded: &'static str,
+    pub(crate) note_superseded: &'static str,
+    pub(crate) received: &'static str,
+    pub(crate) unknown_currency_amount: &'static str,
+    pub(crate) billing_title: &'static str,
+    pub(crate) unbound_service: &'static str,
+    pub(crate) unbound_billing: &'static str,
+    pub(crate) renewing_ended: &'static str,
+    pub(crate) manage_unavailable: &'static str,
     pub(crate) state_pending: &'static str,
     pub(crate) state_checking: &'static str,
     pub(crate) state_granted: &'static str,
@@ -612,6 +622,7 @@ pub(crate) struct ReviewText {
     pub(crate) approved_again: &'static str,
     pub(crate) approved_checking: &'static str,
     /// "No order has the id {}."
+    pub(crate) payment_reference: &'static str,
     pub(crate) unknown_order: &'static str,
     /// Why the order {} was not approved.
     pub(crate) refused_unpaid: &'static str,

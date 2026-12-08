@@ -7,6 +7,7 @@
           </tr>
           <tr class="actions-row-of">
             <td colspan="4">
+              {% if let Some(received) = row.order.received %}<p>{{ chrome.t.pay.received }} · {{ received }}</p>{% endif %}
               <p class="why">{{ row.why }}</p>
               {% for line in row.todo %}<p class="small">{{ line }}</p>{% endfor %}
               {% if !row.at_stripe.is_empty() %}

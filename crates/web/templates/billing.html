@@ -1,0 +1,40 @@
+<section class="panel">
+  <h2>{{ chrome.t.pay.billing_title }}</h2>
+  {% for sub in billing.subscriptions %}
+  {% if billing.subscriptions.len() > 1 %}<p>{{ chrome.t.pay.order_id }} <span class="mono">{{ sub.order }}</span></p>{% endif %}
+  <p>{{ sub.state }}</p>
+  {% match sub.manage %}
+  {% when Manage::SignIn with (url) %}
+  <p><a class="button ghost" href="{{ url }}" rel="noopener noreferrer">{{ chrome.t.pay.manage }}</a></p>
+  <p class="small muted">{{ chrome.t.pay.manage_hint }}</p>
+  {% when Manage::Opened with (held) %}
+  <p>{{ held.progress }}</p>
+  <form method="post" action="/subscription/manage">
+    <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+    <input type="hidden" name="order" value="{{ sub.order }}">
+    <button class="button ghost" type="submit">{{ held.button }}</button>
+  </form>
+  <p class="small muted">{{ chrome.t.pay.manage_opened_hint }}</p>
+  {% when Manage::None %}
+  {% if sub.open %}<p>{{ chrome.t.pay.manage_unavailable }}</p>{% endif %}
+  {% endmatch %}
+  {% endfor %}
+  {% if !billing.orders.is_empty() %}
+  <h3>{{ chrome.t.pay.orders_title }}</h3>
+  {% if billing.order_pages %}
+  <form method="get" action="/subscription">
+    <label>{{ chrome.t.pay.order_id }} <input type="text" name="order" minlength="20" maxlength="20" required></label>
+    <button class="button ghost" type="submit">{{ chrome.t.pay.find_order }}</button>
+  </form>
+  {% endif %}
+  <ul class="rows" role="list">
+    {% for order in billing.orders %}
+    <li>
+      <div>{{ order.name }} · {{ order.price }}<span class="block muted small">{{ order.placed }} {{ chrome.t.common.beijing_time }}</span></div>
+      <span class="{{ order.tone.class() }}">{{ order.state }}</span>
+      {% if billing.order_pages %}<a class="link" href="/subscription/orders/{{ order.id }}">{{ chrome.t.pay.order_view }}</a>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>

@@ -36,11 +36,13 @@ fn the_list_shows_what_waits_and_for_whom_and_what_to_do() {
         listed.out,
         "Waiting (2 order(s), 1 payment(s) that are no order's)\n  \
            order 22222222222222222222  account 0000-0000-0001  pack-50  3.00 gbp\n    \
+             received 2.50 gbp\n    \
              at Stripe: checkout cs_2, payment pi_2\n    \
              waits for you: what was paid is not its price, or not in its currency\n    \
              Stripe has not told of its card: let through, it will wait for that\n    \
              refund it in full at Stripe, or let it through with `approve-order --order 22222222222222222222`\n  \
            order 33333333333333333333  account 0000-0000-0002  month-100  8.00 gbp\n    \
+             received 8.00 gbp\n    \
              at Stripe: checkout cs_3, payment pi_3\n    \
              waits for Stripe to tell of its charge (is charge.succeeded among the endpoint's events?)\n    \
              Stripe's Dashboard can send an event again; if it never comes, `approve-order --order 33333333333333333333` passes the card unchecked\n  \

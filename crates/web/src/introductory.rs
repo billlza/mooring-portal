@@ -149,7 +149,9 @@ pub(crate) async fn open_checkout(
     let now = state.now()?;
     if let Some(session) = opened {
         match before(stripe, &session, now).await? {
-            Before::Open(page) => return Ok(Opened::Page(page)),
+            Before::Open(page) => {
+                return deliver_checkout(state, stripe, account, order, session, page).await;
+            }
             Before::Paid => return Ok(Opened::Paid),
             Before::Closed => {}
         }
@@ -192,7 +194,18 @@ pub(crate) async fn open_checkout(
             "the checkout Stripe opened is not open",
         ));
     };
-    let session = checkout.id;
+    deliver_checkout(state, stripe, account, order, checkout.id, page).await
+}
+
+/// Check that the order still accepts this checkout after the call to Stripe.
+async fn deliver_checkout(
+    state: &AppState,
+    stripe: &Arc<dyn Transport>,
+    account: AccountId,
+    order: OrderId,
+    session: StripeId,
+    page: StripePage,
+) -> Result<Opened, SaleError> {
     let kept = session.clone();
     let recorded = state
         .database()
@@ -200,9 +213,8 @@ pub(crate) async fn open_checkout(
         .await?
         .map_err(AppError::internal)?;
     if !recorded {
-        // The order went while its checkout was opened, with its account:
-        // nothing must be paid on it.
-        read(stripe, api::expire_checkout(&session)).await?;
+        // Terms, binding or eligibility changed during the provider call.
+        expire(stripe, &session).await?;
         return Ok(Opened::Closed);
     }
     Ok(Opened::Page(page))
@@ -310,13 +322,14 @@ fn open_page(checkout: Checkout) -> Result<StripePage, SaleError> {
 pub(crate) async fn open_billing(
     state: &AppState,
     account: AccountId,
+    order: Option<OrderId>,
     lang: Lang,
 ) -> Result<Option<StripePage>, SaleError> {
     let payments = state.selling()?;
     let (offer, stripe) = payments.introductory().ok_or(AppError::NotFound)?;
     let committed = state
         .database()
-        .run(move |store| store.committed_subscription(account))
+        .run(move |store| store.committed_subscription_for(account, order.as_ref()))
         .await?
         .map_err(AppError::internal)?;
     let Some(committed) = committed else {

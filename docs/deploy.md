@@ -410,6 +410,12 @@ systemctl restart caddy
 - 部署这一版本身不卖首次订阅优惠：要等运营者在 Stripe 做好第 3.1 节的几步、套餐文件加上 `introductory`、启动参数加上 `--stripe-api-key`（第 7 节）。不加的话，门户和第 9 版的程序一样。
 - 要撤销第 10 版，先停掉门户，用门户的账号在数据库上执行 `DROP TABLE checkouts; ALTER TABLE orders DROP COLUMN periods; ALTER TABLE orders DROP COLUMN renewal_amount; PRAGMA user_version = 9;`。执行后的结构和第 9 版完全相同（`crates/store/src/tests/introductory.rs` 里有测试）；要接着往回撤，先做这一步，再做上面第 9 版那一步（也有测试）。已经有人买了首次订阅优惠时不要撤：旧程序不认得它的续期价，之后每次续费都会进"需要运营者核对"。
 
+### 数据库第 11 版与回退
+
+升级前停止门户写入，用 SQLite 备份接口保存数据库，并保留当前程序。版本 11 保留被替代的待付单，记录新付款通知中的实收金额、币种和异常结账的原始订单号。迁移前的订单按原值保留。
+
+在重新开放写入之前，可停服并执行 `sqlite3 -bail /var/lib/mooring-portal/portal.db < docs/rollback-order-history.sql`，核对 `PRAGMA user_version` 为 10、数据库完整性与外键，再启用旧程序。该脚本在事务内检查新版独有记录。已经产生这些记录时，它会拒绝回退并保留版本 11，此时应使用兼容版本 11 的修复程序。上线后恢复旧快照会丢失期间的付款。
+
 ## 7. 之后
 
 - **下载页**：定时器和两个服务见 `docs/releases.md` 第 4 节。

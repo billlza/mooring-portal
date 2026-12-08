@@ -29,9 +29,9 @@ pub(crate) use cfm::CfmPanel;
 pub(crate) use feedback::{MessageView, Reader, TranslationView};
 pub(crate) use release::ReleaseView;
 pub(crate) use rental::{BookingView, MachineView, PeriodView};
-pub(crate) use review::{WaitingView, approve_refusal, shown_from_key, why_it_waits};
+pub(crate) use review::{WaitingView, approve_refusal, shown_from_key, stripe_ids, why_it_waits};
 pub(crate) use shop::{
-    Manage, OfferView, OrderView, PayAction, PlanView, ShopView, checkout_terms,
+    BillingView, Manage, OfferView, OrderView, PayAction, PlanView, ShopView, checkout_terms,
 };
 
 /// A snapshot older than this is flagged as possibly out of date.

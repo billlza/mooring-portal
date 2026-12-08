@@ -279,7 +279,10 @@ async fn an_order_disputed_before_it_was_granted_is_listed_apart_and_not_counted
         "{page}"
     );
     assert!(disputed.contains("pi_3SynthPayment1"), "{page}");
-    assert!(!page.contains("name=\"order\""), "{page}");
+    assert!(
+        !page.contains("action=\"/operator/payments/approve\""),
+        "{page}"
+    );
     assert!(latest.contains(&wallet), "{page}");
     // Nothing waits for the operator: no count in the bar, the tab or
     // the overview.
@@ -288,5 +291,111 @@ async fn an_order_disputed_before_it_was_granted_is_listed_apart_and_not_counted
     assert!(
         overview.contains("等你处理的付款</p>\n      <p class=\"value\">0</p>"),
         "{overview}"
+    );
+}
+
+#[tokio::test]
+async fn a_late_signed_checkout_remains_searchable_after_catalogue_change_and_restart() {
+    use super::paying::{catalogue, payments_on};
+    use portal_core::payment::Catalogue;
+    let (initial, file) = TestApp::shop_on_disk();
+    let (mut owner, _, old) = ordered(&initial, "buyer@example.org", "pilotusera").await;
+    drop(initial);
+    let doc = include_str!("../../../../contract/fixtures/payments/demo.json");
+    let changed = doc.replacen("\"amount\": 800", "\"amount\": 900", 1);
+    assert_ne!(doc, changed);
+    let app = TestApp::reopened(
+        &file,
+        Some(payments_on(Catalogue::parse(&changed).unwrap())),
+    );
+    let new = owner.order(&app, "month-100").await;
+    assert_ne!(new, old);
+    let late = event_of("checkout-payment", &old, 1);
+    assert_eq!(app.deliver(&late).await.status, StatusCode::OK);
+    deliver(&app, &["charge-payment"], &old, 1).await;
+    drop(app);
+    let app = TestApp::reopened(&file, Some(payments_on(catalogue())));
+    assert_eq!(app.deliver(&late).await.status, StatusCode::OK);
+    let found = owner.get(&app, &format!("/subscription?order={old}")).await;
+    let original = owner.get(&app, found.location()).await;
+    assert_eq!(original.status, StatusCode::OK);
+    for expected in [&old[..], "£8.00", "实际到账", "核对"] {
+        assert!(original.body.contains(expected), "{expected}");
+    }
+    let replacement = owner.order_page(&app, &new).await;
+    assert!(replacement.body.contains("£9.00"));
+    assert!(!replacement.body.contains("实际到账"));
+    let (orders, strays) = app
+        .store(|s| (s.recent_orders(50).unwrap(), s.stray_payments().unwrap()))
+        .await;
+    assert_eq!(orders.len(), 2);
+    assert!(strays.is_empty());
+    assert!(
+        orders
+            .iter()
+            .all(|o| !matches!(o.order.progress, portal_store::Progress::Granted { .. }))
+    );
+    // Put both original orders beyond the customer and operator recent lists.
+    let token = portal_core::auth::SecretToken::parse(&owner.cookies["__Host-session"])
+        .unwrap()
+        .digest();
+    app.store(move |s| {
+        let cat = catalogue();
+        let mut terms = portal_core::payment::OrderTerms::of(cat.plan("pack-50").unwrap());
+        for n in 1..=21_u8 {
+            terms.days += 1;
+            let fresh = portal_core::payment::OrderId::from_bytes(&[n; 13]);
+            let at =
+                portal_core::time::UnixTime::from_secs(super::support::NOW + u64::from(n)).unwrap();
+            assert_eq!(s.place_order(&token, &terms, fresh, at).unwrap(), fresh);
+        }
+    })
+    .await;
+    assert!(!owner.get(&app, "/subscription").await.body.contains(&old));
+    let (mut op, _) = operator(&app).await;
+    let recent = op.get(&app, "/operator/payments").await;
+    assert!(
+        !recent
+            .body
+            .split("最近的订单</h2>")
+            .last()
+            .unwrap()
+            .contains(&old)
+    );
+    let query = format!("/operator/payments?order={old}");
+    let lookup = op.get(&app, &query).await;
+    assert_eq!(lookup.status, StatusCode::OK);
+    assert!(lookup.body.contains("cs_test_a1SynthPayment1"));
+    assert!(
+        lookup
+            .body
+            .contains(&format!("<span class=\"mono\">{old}</span>"))
+    );
+    let unk = "zzzzzzzzzzzzzzzzzzzz";
+    let missing = op
+        .get(&app, &format!("/operator/payments?order={unk}"))
+        .await;
+    assert!(missing.body.contains(&format!("没有订单 {unk}")));
+    let (mut other, _) = app.customer("other@example.org", "pilotuserb").await;
+    assert_eq!(
+        other.order_page(&app, &old).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_ne!(other.get(&app, &query).await.status, StatusCode::OK);
+    let stray = event_of("checkout-payment", unk, 9);
+    assert_eq!(app.deliver(&stray).await.status, StatusCode::OK);
+    let reference = op
+        .get(&app, &format!("/operator/payments?order={unk}"))
+        .await;
+    assert!(reference.body.contains("cs_test_a1SynthPayment9"));
+    assert!(reference.body.contains("异常付款使用了这个订单编号"));
+    assert_eq!(
+        owner.order_page(&app, unk).await.status,
+        StatusCode::NOT_FOUND
+    );
+    let older = owner.get(&app, &format!("/subscription?order={old}")).await;
+    assert_eq!(
+        owner.get(&app, older.location()).await.status,
+        StatusCode::OK
     );
 }

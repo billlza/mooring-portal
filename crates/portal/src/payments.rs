@@ -350,6 +350,7 @@ const fn astray(reason: StrayReason) -> &'static str {
 const fn standing(progress: Progress) -> &'static str {
     match progress {
         Progress::Pending => "unpaid",
+        Progress::Superseded => "superseded",
         Progress::Checking => "checking",
         Progress::Granted { pulled: false } => "granted",
         Progress::Granted { pulled: true } => "pulled",
@@ -405,6 +406,13 @@ fn waiting(listed: &OperatorOrder, out: &mut dyn Write) -> std::io::Result<()> {
         listed.account,
         bought(&order.terms)
     )?;
+    if let Some(received) = order.received_amount {
+        let value = order.received_currency.map_or_else(
+            || format!("{received} minor units (currency unavailable)"),
+            |c| amount(received, c),
+        );
+        writeln!(out, "    received {value}")?;
+    }
     writeln!(out, "    at Stripe: {}", order_at_stripe(listed))?;
     // Whatever else it waited for: a disputed payment is neither approved
     // nor, at Stripe, refunded.
@@ -491,6 +499,9 @@ fn stray(payment: &StrayPayment, out: &mut dyn Write) -> std::io::Result<()> {
             ("subscription", payment.subscription.as_ref()),
         ])
     )?;
+    if let Some(reference) = payment.order_reference {
+        writeln!(out, "    checkout reference {reference}")?;
+    }
     writeln!(out, "    no order's: {}", astray(payment.reason))?;
     if payment.card == Some(CardVerdict::Banned) {
         writeln!(out, "    it was paid with a card of a banned account")?;

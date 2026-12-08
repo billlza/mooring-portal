@@ -29,6 +29,8 @@ fn waiting(why: Option<ReviewReason>, card: Option<CardVerdict>) -> OperatorOrde
             },
             created_at: UnixTime::from_secs(1_793_880_000).unwrap(),
             paid_at: Some(UnixTime::from_secs(1_793_883_600).unwrap()),
+            received_amount: Some(800),
+            received_currency: Some(Currency::parse("gbp").unwrap()),
             progress: why.map_or(Progress::Checking, Progress::Review),
             refunded: 0,
             refunded_in_full: false,

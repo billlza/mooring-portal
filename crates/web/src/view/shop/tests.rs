@@ -38,12 +38,16 @@ const NOW: u64 = 1_793_880_000;
 /// An order for `plan`, placed now and standing at `progress`.
 fn order(plan: &str, progress: Progress) -> Order {
     let catalogue = catalogue();
+    let terms = OrderTerms::of(catalogue.plan(plan).unwrap());
+    let paid = !matches!(progress, Progress::Pending | Progress::Superseded);
     Order {
         id: OrderId::parse("0123456789abcdefghjk").unwrap(),
         user: user("pilotusera"),
-        terms: OrderTerms::of(catalogue.plan(plan).unwrap()),
+        received_amount: paid.then_some(terms.amount),
+        received_currency: paid.then_some(terms.currency),
+        terms,
         created_at: UnixTime::from_secs(NOW).unwrap(),
-        paid_at: (progress != Progress::Pending).then(|| UnixTime::from_secs(NOW + 3_600).unwrap()),
+        paid_at: paid.then(|| UnixTime::from_secs(NOW + 3_600).unwrap()),
         progress,
         refunded: 0,
         refunded_in_full: false,
@@ -159,6 +163,7 @@ fn an_order_says_where_it_stands_and_what_that_means() {
             name: "流量包",
             terms: "额外流量 50 GB，只在开通它的那个计费周期内有效".to_owned(),
             price: "£3.00".to_owned(),
+            received: None,
             placed: "2026-11-05 20:00".to_owned(),
             paid: None,
             state: "待付款",
@@ -298,43 +303,40 @@ fn an_unpaid_order_is_paid_at_its_plans_page_while_its_terms_stand() {
 
 #[test]
 fn the_shop_says_whether_a_plan_renews_and_where_to_stop_it() {
+    let cat = catalogue();
+    let orders = [order("month", Progress::Checking)];
+    let shop = ShopView::of(&cat, false, false, zh());
+    assert!(shop.plans.iter().all(|plan| !plan.blocked));
+    assert!(shop.test_mode);
+    assert!(!ShopView::of(&catalogue_at(800, true), false, false, zh()).test_mode);
+    assert!(BillingView::of(Some(&cat), &[], &[], zh()).is_none());
     let p = &zh().pay;
-    let renewal = |state| AutoRenewal {
-        plan: catalogue().plans()[1].id.clone(),
+    let subs = [Renewal::Ending, Renewal::Active, Renewal::Ended].map(|state| AutoRenewal {
+        order: orders[0].id,
+        plan: cat.plans()[1].id.clone(),
         state,
         held: None,
-    };
-    let orders = [order("month", Progress::Checking)];
-    let none = ShopView::of(&catalogue(), &orders, &[], false, zh());
-    assert_eq!((none.renewal, &none.manage), (None, &Manage::None));
-    assert!(none.plans.iter().all(|plan| !plan.blocked));
-    assert_eq!(none.orders, [OrderView::of(&orders[0], zh())]);
-    assert!(none.test_mode);
-    assert!(!ShopView::of(&catalogue_at(800, true), &[], &[], false, zh()).test_mode);
+        portal_checkout: false,
+    });
+    let billing = BillingView::of(Some(&cat), &orders, &subs, zh()).unwrap();
+    assert_eq!(billing.orders, [OrderView::of(&orders[0], zh())]);
     let manage = Manage::SignIn("https://billing.stripe.com/p/login/test_manage".to_owned());
-    for (renewals, said) in [
-        (vec![renewal(Renewal::Active)], p.renewing_active),
-        (vec![renewal(Renewal::Ending)], p.renewing_ending),
-        // While any of them runs, Stripe will charge again.
-        (
-            vec![renewal(Renewal::Ending), renewal(Renewal::Active)],
-            p.renewing_active,
-        ),
-        (
-            vec![renewal(Renewal::Ending), renewal(Renewal::Ending)],
-            p.renewing_ending,
-        ),
-    ] {
-        let shop = ShopView::of(&catalogue(), &[], &renewals, false, zh());
-        assert_eq!(shop.renewal, Some(said), "{renewals:?}");
-        assert_eq!(shop.manage, manage);
-        assert_eq!(
-            shop.plans
-                .iter()
-                .map(|plan| plan.blocked)
-                .collect::<Vec<_>>(),
-            [false, true, false]
-        );
-        assert!(shop.orders.is_empty());
-    }
+    let states: Vec<_> = billing
+        .subscriptions
+        .iter()
+        .map(|sub| (sub.state, &sub.manage))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            (p.renewing_ending, &manage),
+            (p.renewing_active, &manage),
+            (p.renewing_ended, &Manage::None)
+        ]
+    );
+    let shop = ShopView::of(&cat, true, false, zh());
+    assert_eq!(
+        shop.plans.iter().map(|p| p.blocked).collect::<Vec<_>>(),
+        [false, true, false]
+    );
 }

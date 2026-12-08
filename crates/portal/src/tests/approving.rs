@@ -58,6 +58,7 @@ fn approving_waives_what_the_list_showed_and_says_where_the_order_stands() {
             entry(&listed, n),
             format!(
                 "  order {id}  account 0000-0000-0001  month-100  8.00 gbp\n    \
+                   received 7.00 gbp\n    \
                    at Stripe: checkout cs_{n}, payment pi_{n}\n    \
                    waits for you: {AMOUNT}\n    \
                    {of_its_card}\n    \
@@ -126,6 +127,7 @@ fn approving_waives_what_the_list_showed_and_says_where_the_order_stands() {
         entry(&listed, 2),
         format!(
             "  order 22222222222222222222  account 0000-0000-0001  month-100  8.00 gbp\n    \
+               received 7.00 gbp\n    \
                at Stripe: checkout cs_2, payment pi_2\n    \
                waits for you: {BANNED}\n    \
                refund it in full at Stripe: such a payment is never granted"

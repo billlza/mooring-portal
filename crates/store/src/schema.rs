@@ -268,6 +268,17 @@ pub(crate) const MIGRATIONS: &[&str] = &[
          order_id TEXT PRIMARY KEY REFERENCES orders (id) ON DELETE CASCADE,
          session TEXT NOT NULL UNIQUE
      ) STRICT;",
+    // 11: keep replaced orders and the provider's actual payment on its
+    // original order. Historical receipts without a recorded amount stay unknown.
+    "ALTER TABLE orders ADD COLUMN superseded INTEGER NOT NULL DEFAULT 0
+         CHECK (superseded IN (0, 1));
+     ALTER TABLE orders ADD COLUMN received_amount INTEGER CHECK (received_amount >= 0);
+     ALTER TABLE orders ADD COLUMN received_currency TEXT;
+     ALTER TABLE stray_payments ADD COLUMN order_reference TEXT
+         CHECK (order_reference IS NULL OR length(order_reference) = 20);
+     DROP INDEX orders_pending_once;
+     CREATE UNIQUE INDEX orders_pending_once ON orders(account_id, plan)
+         WHERE state = 'pending' AND superseded = 0;",
 ];
 
 /// Applies the migrations the database lacks.
