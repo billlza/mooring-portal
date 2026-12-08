@@ -27,6 +27,9 @@
         <dt>{{ chrome.t.pay.order_placed }}</dt>
         <dd>{{ order.placed }} <span class="muted small">{{ chrome.t.common.beijing_time }}</span></dd>
       </div>
+      {% if let Some(received) = order.received %}
+      <div><dt>{{ chrome.t.pay.received }}</dt><dd>{{ received }}</dd></div>
+      {% endif %}
       {% if let Some(paid) = order.paid %}
       <div>
         <dt>{{ chrome.t.pay.order_paid }}</dt>

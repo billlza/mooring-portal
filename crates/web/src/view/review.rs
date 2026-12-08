@@ -81,6 +81,20 @@ const fn after_approval(card: Option<CardVerdict>, t: &Strings) -> &'static str 
     }
 }
 
+/// Stripe references for an order, for both review and historical lookup.
+pub(crate) fn stripe_ids(listed: &OperatorOrder, t: &Strings) -> Vec<(&'static str, String)> {
+    let r = &t.review;
+    [
+        (r.id_checkout, listed.session.as_ref()),
+        (r.id_payment, listed.payment_intent.as_ref()),
+        (r.id_invoice, listed.invoice.as_ref()),
+        (r.id_subscription, listed.subscription.as_ref()),
+    ]
+    .into_iter()
+    .filter_map(|(what, id)| id.map(|id| (what, id.to_string())))
+    .collect()
+}
+
 impl WaitingView {
     /// `listed` in the language of `t`.
     pub(crate) fn of(listed: &OperatorOrder, t: &Strings) -> Self {
@@ -127,19 +141,10 @@ impl WaitingView {
                 }
             }
         };
-        let at_stripe = [
-            (r.id_checkout, listed.session.as_ref()),
-            (r.id_payment, listed.payment_intent.as_ref()),
-            (r.id_invoice, listed.invoice.as_ref()),
-            (r.id_subscription, listed.subscription.as_ref()),
-        ]
-        .into_iter()
-        .filter_map(|(what, id)| id.map(|id| (what, id.to_string())))
-        .collect();
         Self {
             order: OrderView::of(order, t),
             account: listed.account.to_string(),
-            at_stripe,
+            at_stripe: stripe_ids(listed, t),
             why,
             todo,
             approvable,

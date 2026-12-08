@@ -153,12 +153,20 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let unpaid: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM orders WHERE id = ?1 AND account_id = ?2
-                 AND state = 'pending' AND payment_link_id = ?3)",
-            params![order.as_str(), account.0, INTRODUCTORY_PAGE],
-            |row| row.get(0),
-        )?;
+        let user: Option<String> = tx
+            .query_row(
+                "SELECT o.mooring_user FROM orders o JOIN bindings b
+               ON b.account_id = o.account_id AND b.mooring_user = o.mooring_user
+             WHERE o.id = ?1 AND o.account_id = ?2 AND o.state = 'pending'
+               AND o.superseded = 0 AND o.payment_link_id = ?3",
+                params![order.as_str(), account.0, INTRODUCTORY_PAGE],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let unpaid = match user {
+            Some(user) => first_subscription(&tx, &user)? && !renewing(&tx, account)?,
+            None => false,
+        };
         if unpaid {
             tx.execute(
                 "INSERT INTO checkouts (order_id, session) VALUES (?1, ?2)
@@ -176,32 +184,38 @@ impl Store {
         &self,
         account: AccountId,
     ) -> Result<Option<Committed>, StoreError> {
-        let row: Option<(String, String, String, i64, i64)> = self
-            .conn
-            .query_row(
-                &format!(
-                    "SELECT o.session, o.subscription, COALESCE(s.state, 'active'),
-                            o.renewal_amount, o.periods
-                     FROM {RENEWAL_TABLES}
-                     WHERE o.account_id = ?1 AND o.renewal_of IS NULL AND {RENEWS}
-                       AND o.payment_link_id = ?2 AND o.session IS NOT NULL
-                     ORDER BY o.created_at DESC, o.id LIMIT 1"
-                ),
-                params![account.0, INTRODUCTORY_PAGE],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                    ))
-                },
-            )
-            .optional()?;
-        let Some((session, subscription, state, renewal_amount, periods)) = row else {
+        self.committed_subscription_for(account, None)
+    }
+
+    /// Resolve a management request only against a checkout opened for this
+    /// account's order. Old forms without an order must identify a unique subscription.
+    pub fn committed_subscription_for(
+        &self,
+        account: AccountId,
+        order: Option<&OrderId>,
+    ) -> Result<Option<Committed>, StoreError> {
+        let mut query = self.conn.prepare(&format!(
+            "SELECT o.session, o.subscription, COALESCE(s.state, 'active'), o.renewal_amount, o.periods
+             FROM {RENEWAL_TABLES} JOIN checkouts c ON c.order_id = o.id AND c.session = o.session
+             WHERE o.account_id = ?1 AND o.renewal_of IS NULL AND {RENEWS}
+               AND o.payment_link_id = ?2 AND (?3 IS NULL OR o.id = ?3) LIMIT 2"
+        ))?;
+        let mut rows = query.query(params![
+            account.0,
+            INTRODUCTORY_PAGE,
+            order.map(OrderId::as_str)
+        ])?;
+        let Some(row) = rows.next()? else {
             return Ok(None);
         };
+        let session: String = row.get(0)?;
+        let subscription: String = row.get(1)?;
+        let state: String = row.get(2)?;
+        let renewal_amount: i64 = row.get(3)?;
+        let periods: i64 = row.get(4)?;
+        if rows.next()?.is_some() {
+            return Ok(None);
+        }
         let commitment = Commitment {
             renewal_amount: u64::try_from(renewal_amount)
                 .map_err(|_| corrupt("order's renewal amount", renewal_amount.to_string()))?,

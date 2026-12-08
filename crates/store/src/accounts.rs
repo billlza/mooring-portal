@@ -307,6 +307,11 @@ pub(crate) fn open_subscriptions(
 /// about to go. A stray payment can independently name one of these
 /// facts; in particular, it needs to remember a subscription has ended.
 pub(crate) fn forget_payments(conn: &Connection, account: i64) -> Result<(), StoreError> {
+    conn.execute(
+        "UPDATE stray_payments SET order_reference = NULL
+         WHERE order_reference IN (SELECT id FROM orders WHERE account_id = ?1)",
+        [account],
+    )?;
     for (table, key) in [
         ("stripe_payments", "payment_intent"),
         ("stripe_invoice_payments", "invoice"),

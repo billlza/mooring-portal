@@ -23,6 +23,8 @@ fn an_order_is_placed_for_the_sessions_account_and_its_mooring_user() {
             terms: month(),
             created_at: at(NOW + 60),
             paid_at: None,
+            received_amount: None,
+            received_currency: None,
             progress: Progress::Pending,
             refunded: 0,
             refunded_in_full: false,
@@ -112,11 +114,13 @@ fn asking_again_gives_the_same_unpaid_order_while_its_terms_stand() {
             oid(fresh),
             "{standing:?}"
         );
-        assert_eq!(
-            ids(&store),
-            [oid(3).to_string(), oid(fresh).to_string()],
-            "{standing:?}"
-        );
+        let history = store.orders_of(account.id, 20).unwrap();
+        assert_eq!(history.len(), usize::from(fresh) - 2);
+        for old in std::iter::once(1).chain(5..fresh) {
+            assert_eq!(progress(&store, &account, oid(old)), Progress::Superseded);
+        }
+        assert_eq!(progress(&store, &account, oid(3)), Progress::Pending);
+        assert_eq!(progress(&store, &account, oid(fresh)), Progress::Pending);
         assert_eq!(order_of(&store, &account, oid(fresh)).terms, standing);
     }
 }
@@ -132,8 +136,17 @@ fn an_unpaid_order_for_another_mooring_user_is_replaced() {
         .unwrap();
     assert_eq!(place(&mut store, 1, &month(), 2), oid(2));
     let orders = store.orders_of(account.id, 10).unwrap();
-    assert_eq!(orders.len(), 1);
-    assert_eq!(orders[0].user, user("pilotuserb"));
+    assert_eq!(orders.len(), 2);
+    let old = order_of(&store, &account, oid(1));
+    assert_eq!(
+        (old.user, old.progress),
+        (user("pilotusera"), Progress::Superseded)
+    );
+    let new = order_of(&store, &account, oid(2));
+    assert_eq!(
+        (new.user, new.progress),
+        (user("pilotuserb"), Progress::Pending)
+    );
 }
 
 #[test]
@@ -202,9 +215,11 @@ fn a_renewing_plan_is_not_ordered_twice_while_stripe_may_charge_for_it() {
     record_all(&mut store, &[event(1, 0, completed(1, first, &auto()))]);
     let renewing = |state| {
         vec![AutoRenewal {
+            order: first,
             plan: auto().plan,
             state,
             held: None,
+            portal_checkout: false,
         }]
     };
     // Stripe has said nothing of the subscription: it is running.
@@ -419,4 +434,90 @@ fn a_payment_for_an_order_whose_terms_are_no_longer_sold_waits_for_the_operator(
         Recorded::New
     );
     assert_eq!(progress(&store, &account, order), Progress::Checking);
+}
+
+#[test]
+fn superseded_orders_keep_late_money_on_the_original_reference() {
+    let changes: [fn(&mut OrderTerms); 4] = [
+        |terms| terms.amount += 100,
+        |terms| terms.currency = portal_core::payment::Currency::parse("usd").unwrap(),
+        |terms| terms.days += 1,
+        |terms| terms.traffic_bytes += 1_000_000_000,
+    ];
+    for change in changes {
+        for made in [5, 15] {
+            let mut store = shop();
+            let account = customer(&mut store, "payer@example.org", 1, "pilotusera");
+            let original = month();
+            let mut changed = original.clone();
+            change(&mut changed);
+            let old = place(&mut store, 1, &original, 1);
+            let new = store
+                .place_order(&digest(1), &changed, oid(2), at(NOW + 10))
+                .unwrap();
+            assert_ne!(old, new);
+            let payment = event(1, made, completed(1, old, &original));
+            let card = event(2, made, charged("pi_1", 1));
+            // The catalogue can already have switched back when Stripe retries.
+            for e in [&card, &payment] {
+                assert_eq!(
+                    store
+                        .record_stripe_event(e, std::slice::from_ref(&original), at(NOW + 30))
+                        .unwrap(),
+                    Recorded::New
+                );
+            }
+            assert_eq!(
+                store
+                    .record_stripe_event(&payment, &[changed.clone()], at(NOW + 31))
+                    .unwrap(),
+                Recorded::Duplicate
+            );
+            let old_order = store
+                .order_of(account.id, &old)
+                .unwrap()
+                .expect("original order must remain addressable");
+            assert_eq!(old_order.terms, original);
+            assert_eq!(old_order.progress, Progress::Review(ReviewReason::Terms));
+            assert_eq!(old_order.paid_at, Some(at(NOW + made)));
+            assert_eq!(order_of(&store, &account, new).terms, changed);
+            assert_eq!(progress(&store, &account, new), Progress::Pending);
+            assert_eq!(
+                store.orders_waiting().unwrap()[0].session,
+                Some(sid("cs_1"))
+            );
+            assert!(store.stray_payments().unwrap().is_empty());
+            assert_eq!(rows(&store, "entitlements"), 0);
+        }
+    }
+}
+
+#[test]
+fn a_failed_replacement_keeps_the_old_order_payable_and_rollback_protects_history() {
+    let mut store = shop();
+    let account = customer(&mut store, "payer@example.org", 1, "pilotusera");
+    place(&mut store, 1, &month(), 1);
+    place(&mut store, 1, &pack(), 2);
+    let different = OrderTerms {
+        amount: 1200,
+        ..month()
+    };
+    assert!(
+        store
+            .place_order(&digest(1), &different, oid(2), at(NOW + 1))
+            .is_err()
+    );
+    assert_eq!(progress(&store, &account, oid(1)), Progress::Pending);
+    assert_eq!(place(&mut store, 1, &different, 3), oid(3));
+    assert!(store.conn.execute_batch(ROLLBACK_TO_10).is_err());
+    assert!(store.conn.is_autocommit());
+    assert_eq!(
+        store
+            .conn
+            .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        11
+    );
+    assert_eq!(progress(&store, &account, oid(1)), Progress::Superseded);
+    assert_eq!(progress(&store, &account, oid(3)), Progress::Pending);
 }

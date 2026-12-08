@@ -6,6 +6,23 @@
   {% include "operator_outcome.html" %}
   <p class="lead">{{ chrome.t.review.lead }}</p>
   <section class="panel">
+  <form method="get" action="/operator/payments">
+    <label>{{ chrome.t.pay.order_id }} <input type="text" name="order" minlength="20" maxlength="20" required></label>
+    <button class="button ghost" type="submit">{{ chrome.t.pay.find_order }}</button>
+  </form>
+    {% if let Some(missing) = missing %}<p>{{ missing }}</p>{% endif %}
+    {% for payment in referenced_payments %}
+    <p>{{ chrome.t.review.payment_reference }} #{{ payment.id }}{% if let Some(amount) = payment.receipt %} · {{ amount }}{% endif %}{% if let Some(checkout) = payment.checkout %} · <span class="mono">{{ checkout }}</span>{% endif %}</p>
+    {% endfor %}
+    {% if let Some(found) = lookup %}
+    <p><span class="mono">{{ found.row.order.id }}</span> · {{ chrome.t.operator.col_account }} <span class="mono">{{ found.row.account }}</span></p>
+    <p>{{ found.row.order.name }} · {{ found.row.order.terms }} · {{ found.row.order.price }} · {{ found.row.order.state }}</p>
+    {% if let Some(paid) = found.row.order.paid %}<p>{{ chrome.t.review.col_paid }} · {{ paid }} {{ chrome.t.common.beijing_time }}</p>{% endif %}
+    {% if let Some(received) = found.row.order.received %}<p>{{ chrome.t.pay.received }} · {{ received }}</p>{% endif %}
+    {% for (what, id) in found.ids %}<p class="small">{{ what }} <span class="mono">{{ id }}</span></p>{% endfor %}
+    {% endif %}
+  </section>
+  <section class="panel">
     <h2>{{ chrome.t.review.waiting_title }}</h2>
     {% if waiting.is_empty() %}
     <p class="muted">{{ chrome.t.review.waiting_empty }}</p>

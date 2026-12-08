@@ -31,10 +31,11 @@ fn a_checkout_that_names_no_order_of_the_portal_waits_for_the_operator() {
     );
     assert_eq!(progress(&store, &account, order), Progress::Pending);
     assert_eq!(entries(&store), []);
-    let stray = |id, session: &str, payment_intent: &str, card| StrayPayment {
+    let stray = |id, order_reference, session: &str, payment_intent: &str, card| StrayPayment {
         id,
         noticed_at: at(NOW + 60 + id),
         reason: StrayReason::NoOrder,
+        order_reference,
         session: Some(sid(session)),
         invoice: None,
         payment_intent: Some(sid(payment_intent)),
@@ -49,8 +50,8 @@ fn a_checkout_that_names_no_order_of_the_portal_waits_for_the_operator() {
     assert_eq!(
         store.stray_payments().unwrap(),
         [
-            stray(1, "cs_1", "pi_1", None),
-            stray(2, "cs_2", "pi_2", Some(CardVerdict::Clear)),
+            stray(1, None, "cs_1", "pi_1", None),
+            stray(2, Some(oid(9)), "cs_2", "pi_2", Some(CardVerdict::Clear)),
         ]
     );
     // Told of again, each is still one.

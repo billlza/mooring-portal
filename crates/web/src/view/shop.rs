@@ -126,6 +126,7 @@ pub(crate) struct OrderView {
     pub(crate) name: &'static str,
     pub(crate) terms: String,
     pub(crate) price: String,
+    pub(crate) received: Option<String>,
     pub(crate) placed: String,
     pub(crate) paid: Option<String>,
     pub(crate) state: &'static str,
@@ -144,6 +145,7 @@ impl OrderView {
         let (name, terms) = describe(&order.terms, t);
         let (state, tone, note) = match order.progress {
             Progress::Pending => (p.state_pending, Tone::Neutral, None),
+            Progress::Superseded => (p.state_superseded, Tone::Neutral, Some(p.note_superseded)),
             Progress::Checking => (p.state_checking, Tone::Warn, Some(p.note_checking)),
             Progress::Granted { pulled: false } => {
                 (p.state_granted, Tone::Good, Some(p.note_granted))
@@ -167,10 +169,11 @@ impl OrderView {
             };
             notes.push(note.to_owned());
         } else if order.refunded > 0 {
-            notes.push(fill(
-                p.note_refunded_part,
-                money(order.refunded, order.terms.currency),
-            ));
+            let refunded = match order.received_currency {
+                Some(currency) => money(order.refunded, currency),
+                None => fill(p.unknown_currency_amount, order.refunded),
+            };
+            notes.push(fill(p.note_refunded_part, refunded));
         }
         if order.disputed {
             notes.push(p.note_disputed.to_owned());
@@ -180,6 +183,12 @@ impl OrderView {
             name,
             terms,
             price: money(order.terms.amount, order.terms.currency),
+            received: order
+                .received_amount
+                .map(|amount| match order.received_currency {
+                    Some(currency) => money(amount, currency),
+                    None => fill(p.unknown_currency_amount, amount),
+                }),
             placed: beijing(order.created_at),
             paid: order.paid_at.map(beijing),
             state,
@@ -301,56 +310,84 @@ pub(crate) enum Manage {
     Opened(HeldView),
 }
 
-/// The subscription page's shop: what a bound account can buy, and what
-/// it has bought.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Account billing is available even after service is unbound.
+pub(crate) struct BillingView {
+    pub(crate) subscriptions: Vec<SubscriptionBill>,
+    pub(crate) orders: Vec<OrderView>,
+    pub(crate) order_pages: bool,
+}
+
+pub(crate) struct SubscriptionBill {
+    pub(crate) order: String,
+    pub(crate) state: &'static str,
+    pub(crate) manage: Manage,
+    pub(crate) open: bool,
+}
+
+impl BillingView {
+    pub(crate) fn of(
+        catalogue: Option<&Catalogue>,
+        orders: &[Order],
+        subscriptions: &[AutoRenewal],
+        t: &Strings,
+    ) -> Option<Self> {
+        if orders.is_empty() && subscriptions.is_empty() {
+            return None;
+        }
+        let subscriptions = subscriptions
+            .iter()
+            .map(|sub| {
+                let open = sub.state != Renewal::Ended;
+                let state = match sub.state {
+                    Renewal::Active => t.pay.renewing_active,
+                    Renewal::Ending => t.pay.renewing_ending,
+                    Renewal::Ended => t.pay.renewing_ended,
+                };
+                let manage = if open {
+                    match (sub.held, catalogue) {
+                        (Some(held), Some(cat))
+                            if sub.portal_checkout && cat.introductory().is_some() =>
+                        {
+                            Manage::Opened(HeldView::of(held, t))
+                        }
+                        (None, Some(cat)) => cat
+                            .manage_url()
+                            .map_or(Manage::None, |url| Manage::SignIn(url.to_owned())),
+                        _ => Manage::None,
+                    }
+                } else {
+                    Manage::None
+                };
+                SubscriptionBill {
+                    order: sub.order.to_string(),
+                    state,
+                    manage,
+                    open,
+                }
+            })
+            .collect();
+        Some(Self {
+            subscriptions,
+            orders: orders.iter().map(|o| OrderView::of(o, t)).collect(),
+            order_pages: catalogue.is_some(),
+        })
+    }
+}
+
+/// Offers available to a bound account.
 pub(crate) struct ShopView {
     pub(crate) plans: Vec<PlanView>,
-    /// The introductory offer, if the account may take it.
     pub(crate) offer: Option<OfferView>,
-    /// What to say of the account's plan that renews by itself, if it has
-    /// one.
-    pub(crate) renewal: Option<&'static str>,
-    /// Where such a plan is managed, at Stripe.
-    pub(crate) manage: Manage,
-    pub(crate) orders: Vec<OrderView>,
-    /// The catalogue's payment pages take no real payments.
     pub(crate) test_mode: bool,
 }
 
 impl ShopView {
-    /// The shop of an account with `orders` and `renewals`, which may take
-    /// the introductory offer if `introductory_open`.
     pub(crate) fn of(
         catalogue: &Catalogue,
-        orders: &[Order],
-        renewals: &[AutoRenewal],
+        renewing: bool,
         introductory_open: bool,
         t: &Strings,
     ) -> Self {
-        let renewing = !renewals.is_empty();
-        // Stripe will charge again unless every one of them is ending.
-        let renewal = renewing.then(|| {
-            if renewals
-                .iter()
-                .all(|renewal| renewal.state == Renewal::Ending)
-            {
-                t.pay.renewing_ending
-            } else {
-                t.pay.renewing_active
-            }
-        });
-        // A subscriber to the offer is sent to a page the portal opens,
-        // while the portal sells the offer and so can open one.
-        let held = renewals
-            .iter()
-            .find_map(|renewal| renewal.held)
-            .filter(|_| catalogue.introductory().is_some());
-        let manage = match (held, catalogue.manage_url()) {
-            (Some(held), _) => Manage::Opened(HeldView::of(held, t)),
-            (None, Some(url)) if renewing => Manage::SignIn(url.to_owned()),
-            (None, _) => Manage::None,
-        };
         Self {
             plans: catalogue
                 .plans()
@@ -361,9 +398,6 @@ impl ShopView {
                 .introductory()
                 .filter(|_| introductory_open)
                 .map(|offer| OfferView::of(offer, t)),
-            renewal,
-            manage,
-            orders: orders.iter().map(|order| OrderView::of(order, t)).collect(),
             test_mode: !catalogue.livemode(),
         }
     }

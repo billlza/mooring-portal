@@ -54,6 +54,8 @@ pub struct OperatorOrder {
 /// A payment that is no order's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StrayPayment {
+    /// Reference named by the checkout, if readable. It is evidence for reconciliation only.
+    pub order_reference: Option<OrderId>,
     /// The number the operator dismisses it by.
     pub id: u64,
     /// When the portal learned of it.
@@ -291,6 +293,22 @@ impl Store {
         rows.into_iter().map(OperatorRow::checked).collect()
     }
 
+    /// An exact operator lookup includes orders older than the recent list.
+    pub fn operator_order(&self, id: &OrderId) -> Result<Option<OperatorOrder>, StoreError> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT {ORDER_COLUMNS}, {OPERATOR_COLUMNS} FROM {ORDER_TABLES}
+                      JOIN accounts a ON a.id = o.account_id WHERE o.id = ?1"
+                ),
+                [id.as_str()],
+                operator_row,
+            )
+            .optional()?
+            .map(OperatorRow::checked)
+            .transpose()
+    }
+
     /// Every order that waits: for the operator (in review), or for its
     /// card to be checked. Oldest first. One whose payment was refunded
     /// in full waits for nothing.
@@ -316,6 +334,7 @@ impl Store {
             i64,
             bool,
             Option<String>,
+            Option<String>,
         );
         let rows: Vec<StrayRow> = self
             .conn
@@ -325,7 +344,7 @@ impl Store {
                         COALESCE(p.refunded_amount, 0), COALESCE(p.refunded_in_full, 0),
                         CASE WHEN {STRAY_NEEDS_CANCELLATION} THEN COALESCE(
                             (SELECT s.state FROM stripe_subscriptions s
-                             WHERE s.subscription = sp.subscription), 'active') END
+                             WHERE s.subscription = sp.subscription), 'active') END, sp.order_reference
                  FROM stray_payments sp
                  LEFT JOIN stripe_payments p ON p.payment_intent = sp.payment_intent
                  ORDER BY sp.id"
@@ -342,14 +361,31 @@ impl Store {
                     row.get(10)?,
                     row.get(11)?,
                     row.get(12)?,
+                    row.get(13)?,
                 ))
             })?
             .collect::<Result<_, _>>()?;
         rows.into_iter()
             .map(
-                |(id, noticed_at, reason, ids, amount, currency, card, refunded, in_full, open)| {
+                |(
+                    id,
+                    noticed_at,
+                    reason,
+                    ids,
+                    amount,
+                    currency,
+                    card,
+                    refunded,
+                    in_full,
+                    open,
+                    reference,
+                )| {
                     let [session, invoice, payment_intent, subscription] = ids;
                     Ok(StrayPayment {
+                        order_reference: reference
+                            .as_deref()
+                            .map(crate::rows::order_from_sql)
+                            .transpose()?,
                         id: count_from_sql(id, "stray payment's number")?,
                         noticed_at: time_from_sql(noticed_at, "stray payment's time")?,
                         reason: StrayReason::parse(&reason).ok_or_else(|| {

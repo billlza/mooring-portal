@@ -24,9 +24,11 @@ use serde::Deserialize;
 use super::{Confirmed, OperatorForm, Outcome, Section, chrome, turned_away};
 use crate::error::AppError;
 use crate::i18n::fill;
-use crate::pages::{Chrome, PageContext, render_status};
+use crate::pages::{Chrome, PageContext, PageQuery, render_status};
 use crate::state::AppState;
-use crate::view::{OrderView, WaitingView, approve_refusal, shown_from_key, why_it_waits};
+use crate::view::{
+    OrderView, WaitingView, approve_refusal, shown_from_key, stripe_ids, why_it_waits,
+};
 
 /// How many of the newest orders the page lists.
 const LATEST_ORDERS: u32 = 20;
@@ -50,6 +52,25 @@ struct PaymentsPage {
     /// which the host lists for reference alone, if any are.
     unmatched: Option<String>,
     latest: Vec<LatestRow>,
+    lookup: Option<LookupRow>,
+    referenced_payments: Vec<ReferencedPayment>,
+    missing: Option<String>,
+}
+
+struct ReferencedPayment {
+    id: u64,
+    receipt: Option<String>,
+    checkout: Option<String>,
+}
+
+struct LookupRow {
+    row: LatestRow,
+    ids: Vec<(&'static str, String)>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct LookupQuery {
+    order: Option<String>,
 }
 
 /// One of the newest orders.
@@ -70,8 +91,14 @@ pub(crate) async fn payments(
     _: Confirmed,
     State(state): State<AppState>,
     ctx: PageContext,
+    PageQuery(query): PageQuery<LookupQuery>,
 ) -> Result<Response, AppError> {
-    page(&state, &ctx, Outcome::default(), StatusCode::OK).await
+    let id = query
+        .order
+        .filter(|v| !v.trim().is_empty())
+        .map(|value| OrderId::parse(value.trim()).map_err(|_| AppError::NotFound))
+        .transpose()?;
+    page(&state, &ctx, Outcome::default(), StatusCode::OK, id).await
 }
 
 /// `POST /operator/payments/approve`: lets the order the form names
@@ -117,7 +144,7 @@ pub(crate) async fn approve(
             None => return Err(AppError::internal(error)),
         },
     };
-    page(&state, &ctx, outcome, status).await
+    page(&state, &ctx, outcome, status, None).await
 }
 
 /// The payments page, after `outcome`. Its counts are read with its
@@ -127,16 +154,21 @@ async fn page(
     ctx: &PageContext,
     outcome: Outcome,
     status: StatusCode,
+    id: Option<OrderId>,
 ) -> Result<Response, AppError> {
     let viewer = ctx.account.as_ref().map(|account| account.id);
-    let (waiting, stray_count, unmatched_count, latest, signals) = state
+    let (waiting, stray_payments, unmatched_count, latest, found, signals) = state
         .database()
         .run(move |store| -> Result<_, StoreError> {
             Ok((
                 store.orders_waiting()?,
-                store.stray_payments()?.len(),
+                store.stray_payments()?,
                 store.unmatched_payments()?.len(),
                 store.recent_orders(LATEST_ORDERS)?,
+                id.as_ref()
+                    .map(|id| store.operator_order(id))
+                    .transpose()?
+                    .flatten(),
                 viewer.map(|account| store.signals(account)).transpose()?,
             ))
         })
@@ -147,6 +179,21 @@ async fn page(
         .iter()
         .map(|listed| (listed.order.disputed, WaitingView::of(listed, t)))
         .partition(|(disputed, _)| *disputed);
+    let stray_count = stray_payments.len();
+    let referenced_payments = stray_payments
+        .into_iter()
+        .filter(|payment| id.is_some() && payment.order_reference == id)
+        .map(|payment| ReferencedPayment {
+            id: payment.id,
+            receipt: payment.amount.map(|amount| {
+                payment.currency.map_or_else(
+                    || fill(t.pay.unknown_currency_amount, amount),
+                    |currency| crate::format::money(amount, currency),
+                )
+            }),
+            checkout: payment.session.map(|session| session.to_string()),
+        })
+        .collect();
     let strays = (stray_count > 0).then(|| fill(t.review.elsewhere_strays, stray_count));
     let unmatched =
         (unmatched_count > 0).then(|| fill(t.review.elsewhere_unmatched, unmatched_count));
@@ -163,6 +210,17 @@ async fn page(
             disputed: disputed.into_iter().map(|(_, row)| row).collect(),
             strays,
             unmatched,
+            referenced_payments,
+            missing: id
+                .filter(|_| found.is_none())
+                .map(|id| fill(t.review.unknown_order, id)),
+            lookup: found.as_ref().map(|o| LookupRow {
+                row: LatestRow {
+                    order: OrderView::of(&o.order, t),
+                    account: o.account.to_string(),
+                },
+                ids: stripe_ids(o, t),
+            }),
             latest: latest
                 .iter()
                 .map(|listed| LatestRow {

@@ -473,10 +473,10 @@ async fn an_order_whose_account_is_no_longer_bound_cannot_be_paid() {
             .body
             .contains("buy.stripe.com")
     );
-    assert_eq!(
-        browser.order_page(&app, &id).await.status,
-        StatusCode::NOT_FOUND
-    );
+    let history = browser.order_page(&app, &id).await;
+    assert_eq!(history.status, StatusCode::OK);
+    assert!(history.body.contains("已被新订单替代"));
+    assert!(!history.body.contains("buy.stripe.com"));
 }
 
 #[tokio::test]
@@ -569,4 +569,71 @@ async fn an_order_from_a_session_that_has_since_ended_leads_to_the_login_page() 
             .unwrap()
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn unbinding_preserves_account_billing_and_its_management_in_both_languages() {
+    for (lang, active, ending, ended, empty) in [
+        (
+            "zh",
+            "你的自动续费正在进行",
+            "本期结束后不再扣款",
+            "自动续费已结束",
+            "暂无订阅",
+        ),
+        (
+            "en",
+            "Your plan renews by itself",
+            "you will not be charged after the current period",
+            "Automatic renewal has ended",
+            "No subscription",
+        ),
+    ] {
+        let app = TestApp::shop();
+        let (mut browser, code) = app.customer("payer@example.org", "pilotusera").await;
+        browser
+            .cookies
+            .insert("__Host-lang".to_owned(), lang.to_owned());
+        let order = browser.order(&app, "month-100-auto").await;
+        app.deliver_events(
+            &[
+                "checkout-subscription",
+                "invoice-paid-first",
+                "invoice-payment-first",
+                "charge-first-invoice",
+            ],
+            &order,
+        )
+        .await;
+        app.store(move |s| s.unbind(&code)).await.unwrap();
+        let link = "https://billing.stripe.com/p/login/test_SynthManage";
+        for (event, expected, can_manage) in [
+            (None, active, true),
+            (Some("subscription-ending"), ending, true),
+            (Some("subscription-deleted"), ended, false),
+        ] {
+            if let Some(e) = event {
+                app.deliver_events(&[e], &order).await;
+            }
+            let page = browser.get(&app, "/subscription").await;
+            assert_eq!(page.status, StatusCode::OK);
+            assert!(page.body.contains(expected), "{lang}: missing {expected}");
+            assert!(!page.body.contains(empty));
+            assert_eq!(page.body.contains(link), can_manage);
+            assert!(
+                page.body
+                    .contains(&format!("href=\"/subscription/orders/{order}\""))
+            );
+            assert!(!page.body.contains("action=\"/subscription/orders\""));
+            assert!(!page.body.contains("action=\"/subscription/link\""));
+            assert_eq!(
+                browser.order_page(&app, &order).await.status,
+                StatusCode::OK
+            );
+        }
+        let refused = browser
+            .post(&app, "/subscription/orders", &[("plan", "month-100")])
+            .await;
+        assert_eq!(refused.location(), "/subscription?notice=order_unbound");
+    }
 }

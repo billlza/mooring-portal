@@ -510,7 +510,7 @@ fn version_10_comes_of_version_9_with_its_orders_and_goes_back_to_it() {
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
     assert_eq!(usize::try_from(version).unwrap(), MIGRATIONS.len());
-    assert_eq!(MIGRATIONS.len(), 10);
+    assert_eq!(MIGRATIONS.len(), 11);
     // An order of before is one on a Payment Link, and its month counts.
     let account = AccountId(1);
     let kept = store.order_of(account, &oid(1)).unwrap().unwrap();
@@ -519,6 +519,7 @@ fn version_10_comes_of_version_9_with_its_orders_and_goes_back_to_it() {
     drop(store);
     // Back, as `docs/deploy.md` says, with nothing of the offer in it.
     let conn = Connection::open(&upgraded).unwrap();
+    conn.execute_batch(ROLLBACK_TO_10).unwrap();
     conn.execute_batch(ROLLBACK_TO_9).unwrap();
     drop(conn);
     assert_eq!(schema(&upgraded), schema(&version_9));
@@ -526,5 +527,30 @@ fn version_10_comes_of_version_9_with_its_orders_and_goes_back_to_it() {
     assert_eq!(
         store.order_of(account, &oid(1)).unwrap().unwrap().terms,
         month()
+    );
+}
+
+#[test]
+fn a_checkout_returning_after_binding_or_first_payment_changed_is_not_delivered() {
+    let (mut store, account, order) = ordered();
+    store.unbind(&account.code).unwrap();
+    assert!(
+        !store
+            .record_checkout(account.id, &order, &opened(2))
+            .unwrap()
+    );
+    store
+        .bind(&account.code, &user("pilotusera"), at(NOW))
+        .unwrap();
+    let other = place(&mut store, 1, &month(), 2);
+    record_all(&mut store, &[event(3, 3, completed(3, other, &month()))]);
+    assert!(
+        !store
+            .record_checkout(account.id, &order, &opened(2))
+            .unwrap()
+    );
+    assert_eq!(
+        store.opened_checkout(account.id, &order).unwrap(),
+        Some(opened(1))
     );
 }
